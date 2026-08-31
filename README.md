@@ -6,8 +6,8 @@
 
 | 序号 | 工作流 | 说明 | 触发方式 | 状态 |
 |------|--------|------|----------|------|
-| 01 | [github-trending](./01-github-trending/) | GitHub Trending 每日抓取，AI 翻译摘要，写入飞书多维表格 | 定时/Webhook | ✅ 运行中 |
-| 02 | [tech-crunch](./02-tech-crunch/) | 科技资讯日报（TechCrunch/HackerNews/ProductHunt），飞书+ntfy 通知 | 定时触发 | ✅ 运行中 |
+| 01 | [github-trending](./01-github-trending/) | GitHub Trending 每日抓取，AI 翻译摘要，写入飞书多维表格 | 定时/手动 | ✅ 运行中 |
+| 02 | [tech-crunch](./02-tech-crunch/) | 科技资讯日报（TechCrunch/HackerNews/ProductHunt），飞书主通知+ntfy 辅助 | 定时/手动 | ✅ 运行中 |
 | 03 | [content](./03-content/) | 自媒体内容分析工作流（历史参考，服务器已下线） | - | ⚠️ 已下线 |
 | 04 | [vikunja-to-feishu](./04-vikunja-to-feishu/) | Vikunja 任务事件推送飞书群 | Webhook | ✅ 运行中 |
 | 05 | [news-daily](./05-news-daily/) | 新闻联播日报（CCTV 新闻联播，飞书通知） | Webhook | ✅ 运行中 |
@@ -67,6 +67,13 @@ docker exec n8n n8n import:workflow --input=/path/to/workflow.json
 | `N8N_01_GITHUB_TOKEN` | GitHub API Token | `ghp_xxxxx` |
 | `N8N_01_OLLAMA_HOST` | Ollama 服务地址 | `your_ollama_host` |
 | `N8N_01_OLLAMA_PORT` | Ollama 服务端口 | `11434` |
+| `N8N_01_TRANSLATION_BATCH_SIZE` | 01 单次翻译文本数 | `3` |
+| `N8N_01_WEBHOOK_TOKEN` | 01 Webhook 的 `X-Workflow-Token` | 长随机值 |
+| `N8N_02_FEISHU_WEBHOOK` | 02 科技日报飞书 Webhook | `https://open.feishu.cn/...` |
+| `N8N_02_OLLAMA_HOST` / `PORT` / `MODEL` | 02 独立翻译配置 | `localhost` / `11434` / `qwen3.5:2b` |
+| `N8N_02_LOOKBACK_HOURS` | 02 RSS 回溯窗口 | `36` |
+| `N8N_02_TRANSLATION_BATCH_SIZE` | 02 单次翻译文本数 | `3` |
+| `N8N_02_WEBHOOK_TOKEN` | 02 Webhook 的 `X-Workflow-Token` | 长随机值 |
 | `NTFY_URL` | ntfy 服务地址 | `https://ntfy.example.com` |
 | `NTFY_TOPIC` | ntfy 推送 topic | `your-topic` |
 | `NTFY_USER` | ntfy 账号 | `your_user` |
@@ -74,7 +81,7 @@ docker exec n8n n8n import:workflow --input=/path/to/workflow.json
 | `GITEA_URL` | Gitea 地址（Obsidian 知识推送用） | `http://your-gitea-host:port` |
 | `N8N_FEISHU_WEBHOOK_B` | 飞书 Webhook 地址（群 B，Vikunja/FocusList 用） | `https://open.feishu.cn/...` |
 
-详细命名规范见 [skills/z7ping-n8n-general.md](./skills/z7ping-n8n-general.md)
+通用 n8n 设计、审计、容错和部署规范见 [n8n-workflow-engineering](./skills/n8n-workflow-engineering/SKILL.md)；Hermes 单文件入口保留在 [z7ping-n8n-general.md](./skills/z7ping-n8n-general.md)。
 
 ## 📁 项目结构
 
@@ -86,8 +93,9 @@ z7ping-n8n-workflow/
 ├── .env                         # 环境变量（gitignored）
 ├── .env.example                 # 环境变量模板
 ├── .gitignore                   # Git 忽略规则
-├── skills/                      # 规范文档
-│   └── z7ping-n8n-general.md    # N8N 开发通用规范
+├── skills/
+│   ├── n8n-workflow-engineering/ # 标准 Codex 通用 skill（含参考文档和校验脚本）
+│   └── z7ping-n8n-general.md     # Hermes 单文件兼容入口
 ├── 01-github-trending/          # GitHub Trending 工作流
 │   ├── 01-github-trending.json
 │   ├── README.md
@@ -120,7 +128,7 @@ z7ping-n8n-workflow/
 
 **目录序号与环境变量对应：**
 - `01-*` → `N8N_01_*`
-- `02-*` → `N8N_02_*`
+- `02-*` → `N8N_02_*`（飞书/Ollama 暂时兼容回退到现有 `N8N_01_*`）
 - 通用变量（`NTFY_*`、`GITEA_URL`、`N8N_FEISHU_WEBHOOK_B`）不区分序号
 
 ## 🛠️ 技术栈
@@ -134,7 +142,8 @@ z7ping-n8n-workflow/
 
 ## 📋 踩坑记录
 
-- [n8n HTTP Request 节点 URL 编码问题](./skills/z7ping-n8n-general.md#7-踩坑记录)
+- [n8n 工作流设计与评审](./skills/n8n-workflow-engineering/references/workflow-design.md)
+- [n8n 验证与部署](./skills/n8n-workflow-engineering/references/validation-and-deployment.md)
 
 ## 📄 许可证
 

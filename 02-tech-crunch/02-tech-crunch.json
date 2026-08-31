@@ -1,1 +1,497 @@
-[{"updatedAt":"2026-07-09T11:00:46.469Z","createdAt":"2026-04-07T08:58:01.498Z","id":"RhloJWkaU02qiNJO","name":"科技资讯日报-V0.1-20260407","description":null,"active":true,"isArchived":false,"nodes":[{"id":"ff65e550-86a1-450a-8065-fb32766ce18e","name":"手动触发","parameters":{},"position":[-464,112],"type":"n8n-nodes-base.manualTrigger","typeVersion":1},{"id":"5447b8c9-83c4-4cf2-bb6e-3e573ec80867","name":"每日8点触发","parameters":{"rule":{"interval":[{"expression":"0 8 * * *","field":"cronExpression"}]}},"position":[-464,304],"type":"n8n-nodes-base.scheduleTrigger","typeVersion":1.3},{"id":"38057db3-cf70-4db7-a539-09d88613c007","name":"初始化配置","onError":"continueRegularOutput","parameters":{"jsCode":"const today = new Date().toISOString().slice(0, 10);\nconst FEISHU_WEBHOOK = $env.N8N_01_FEISHU_WEBHOOK;\nreturn [{ json: { date: today, feishuWebhook: FEISHU_WEBHOOK } }];"},"position":[-240,208],"type":"n8n-nodes-base.code","typeVersion":2},{"id":"ef31c458-b611-47bc-bf8b-ffecacbe1d2c","name":"TechCrunch RSS","onError":"continueRegularOutput","parameters":{"options":{"response":{"response":{"fullResponse":true,"neverError":true}},"timeout":15000},"url":"https://techcrunch.com/feed/"},"position":[0,0],"type":"n8n-nodes-base.httpRequest","typeVersion":4.1},{"id":"7ac1e620-5741-49dc-b17d-c97952f88a9a","name":"HackerNews RSS","onError":"continueRegularOutput","parameters":{"options":{"response":{"response":{"fullResponse":true,"neverError":true}},"timeout":15000},"url":"https://hnrss.org/frontpage?points=50"},"position":[0,208],"type":"n8n-nodes-base.httpRequest","typeVersion":4.1},{"id":"5de5215b-fdeb-4718-8783-5d5d82f9145e","name":"ProductHunt RSS","onError":"continueRegularOutput","parameters":{"options":{"response":{"response":{"fullResponse":true,"neverError":true}},"timeout":15000},"url":"https://www.producthunt.com/feed"},"position":[0,400],"type":"n8n-nodes-base.httpRequest","typeVersion":4.1},{"id":"6a13a007-d413-4411-a81a-0365e452fb50","name":"解析TechCrunch","onError":"continueRegularOutput","parameters":{"jsCode":"const resp = $input.first().json;\nconst status = resp.statusCode || 0;\nconst body = resp.data || resp.body || '';\nif (status !== 200 || !body || body.length < 100) return [{ json: { source: 'TechCrunch', items: [], error: `HTTP ${status}` } }];\nconst items = [];\nconst itemRegex = /<item[\\s>]*([\\s\\S]*?)<\\/item>/gi;\nlet match, count = 0;\nwhile ((match = itemRegex.exec(body)) !== null && count < 10) {\n  const xml = match[1];\n  let title = '', link = '', desc = '', date = '', author = '';\n  const t = xml.match(/<title>([\\s\\S]*?)<\\/title>/i);\n  if (t) title = t[1].replace(/<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>/, '$1').trim();\n  const l = xml.match(/<link>(.*?)<\\/link>/i);\n  if (l) link = l[1].trim();\n  const d = xml.match(/<description>([\\s\\S]*?)<\\/description>/i);\n  if (d) { desc = d[1].replace(/<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>/, '$1').replace(/<[^>]+>/g, ' ').substring(0, 200).trim(); }\n  const p = xml.match(/<pubDate>(.*?)<\\/pubDate>/i);\n  if (p) date = p[1].trim();\n  const c = xml.match(/<dc:creator>([\\s\\S]*?)<\\/dc:creator>/i);\n  if (c) author = c[1].replace(/<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>/, '$1').trim();\n  if (title) { items.push({ title, link, description: desc, date, author }); count++; }\n}\nreturn [{ json: { source: 'TechCrunch', items, count: items.length } }];"},"position":[240,0],"type":"n8n-nodes-base.code","typeVersion":2},{"id":"a5895384-1310-4eaf-af5d-0a287c35dfd4","name":"解析HackerNews","onError":"continueRegularOutput","parameters":{"jsCode":"const resp = $input.first().json;\nconst status = resp.statusCode || 0;\nconst body = resp.data || resp.body || '';\nif (status !== 200 || !body || body.length < 100) return [{ json: { source: 'HackerNews', items: [], error: `HTTP ${status}` } }];\nconst items = [];\nconst itemRegex = /<item[\\s>]*([\\s\\S]*?)<\\/item>/gi;\nlet match, count = 0;\nwhile ((match = itemRegex.exec(body)) !== null && count < 10) {\n  const xml = match[1];\n  let title = '', link = '', desc = '', date = '', points = 0;\n  const t = xml.match(/<title>([\\s\\S]*?)<\\/title>/i);\n  if (t) title = t[1].replace(/<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>/, '$1').trim();\n  const l = xml.match(/<link>(.*?)<\\/link>/i);\n  if (l) link = l[1].trim();\n  const d = xml.match(/<description>([\\s\\S]*?)<\\/description>/i);\n  if (d) { desc = d[1].replace(/<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>/, '$1').replace(/<[^>]+>/g, ' ').substring(0, 200).trim(); }\n  const p = xml.match(/<pubDate>(.*?)<\\/pubDate>/i);\n  if (p) date = p[1].trim();\n  const pm = desc.match(/Points:\\s*(\\d+)/);\n  if (pm) points = parseInt(pm[1]);\n  if (title) { items.push({ title, link, description: desc, date, points }); count++; }\n}\nreturn [{ json: { source: 'HackerNews', items, count: items.length } }];"},"position":[240,208],"type":"n8n-nodes-base.code","typeVersion":2},{"id":"219fcc18-14bb-4840-98b5-92783fdf951b","name":"解析ProductHunt","parameters":{"jsCode":"const resp = $input.first().json;\nconst status = resp.statusCode || 0;\nconst body = resp.data || resp.body || '';\nif (status !== 200 || !body || body.length < 100) return [{ json: { source: 'ProductHunt', items: [], error: `HTTP ${status}` } }];\nconst items = [];\nconst entryRegex = /<entry[\\s>]*([\\s\\S]*?)<\\/entry>/gi;\nlet match, count = 0;\nwhile ((match = entryRegex.exec(body)) !== null && count < 10) {\n  const xml = match[1];\n  let title = '', link = '', desc = '';\n  const t = xml.match(/<title>([\\s\\S]*?)<\\/title>/i);\n  if (t) title = t[1].trim();\n  const l = xml.match(/<link[^>]*rel=\"alternate\"[^>]*href=\"([^\"]+)\"/i);\n  if (l) link = l[1];\n  const c = xml.match(/<content[^>]*>([\\s\\S]*?)<\\/content>/i);\n  if (c) {\n    desc = c[1].replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');\n    const pm = desc.match(/<p>(.*?)<\\/p>/i);\n    if (pm) desc = pm[1].trim();\n    else desc = desc.replace(/<[^>]+>/g, ' ').substring(0, 200).trim();\n  }\n  if (title) { items.push({ title, link, description: desc }); count++; }\n}\nreturn [{ json: { source: 'ProductHunt', items, count: items.length } }];"},"position":[240,400],"type":"n8n-nodes-base.code","typeVersion":2},{"id":"fe3e301a-5a13-4d53-a292-3c0fc0a497b1","name":"Merge","parameters":{"numberInputs":3},"position":[512,192],"type":"n8n-nodes-base.merge","typeVersion":3.2},{"id":"4c3e8fde-4b1b-4858-8689-d87e085bc9a9","name":"准备批量翻译","parameters":{"jsCode":"const allData = $input.all().map(i => i.json);\nconst startTime = Date.now();\nconst startTimeStr = new Date(startTime+8*3600000).toISOString().replace('T',' ').slice(0,19);\nfunction cleanText(s){if(!s||typeof s!=='string')return '';return s.replace(/https?:\\/\\/[^\\s]+/g,'').replace(/<[^>]+>/g,'').replace(/&\\w+;/g,'').replace(/\\n/g,' ').replace(/\\s+/g,' ').trim();}\nfunction isRealEnglish(t){if(!t||t.length<5)return false;const l=(t.match(/[a-zA-Z]/g)||[]).length;const tot=t.replace(/\\s/g,'').length;return tot>0&&l>10&&(l/tot)>0.6;}\nconst MODEL='qwen3.5:2b';\nconst OLLAMA_HOST=('http://' + $env.N8N_01_OLLAMA_HOST + ':' + $env.N8N_01_OLLAMA_PORT);\nlet totalTexts=0;let translatedCount=0;let errorCount=0;\n\n// 按来源分批翻译\nfor(let si=0;si<allData.length;si++){\n  const src=allData[si];\n  if(!src?.items)continue;\n  const toTrans=[];const tMap=[];\n  for(let ii=0;ii<src.items.length;ii++){\n    const it=src.items[ii];\n    const ct=cleanText(it.title);\n    if(isRealEnglish(ct)){toTrans.push(ct.substring(0,300));tMap.push({ii,f:'title',orig:ct});}\n    const cd=cleanText(it.description);\n    if(isRealEnglish(cd)){toTrans.push(cd.substring(0,100));tMap.push({ii,f:'desc',orig:cd.substring(0,100),full:cd});}\n  }\n  if(toTrans.length===0)continue;\n  totalTexts+=toTrans.length;\n  // 不去重，直接按顺序翻译\n  const bSize=30;const batches=[];\n  for(let i=0;i<toTrans.length;i+=bSize)batches.push(toTrans.slice(i,i+bSize));\n  const tMap2={};\n  let offset=0;\n  for(let i=0;i<batches.length;i++){\n    const b=batches[i];\n    const prompt=`将以下${b.length}个英文翻译成中文，每行一个翻译结果：\\n${b.map((t,j)=>`${j+1}. ${t}`).join('\\n')}\\n翻译结果：`;\n    try{\n      const r=await this.helpers.httpRequest({method:'POST',url:OLLAMA_HOST+'/api/chat',headers:{'Content-Type':'application/json'},body:{model:MODEL,messages:[{role:'system',content:'你是科技资讯翻译助手，只输出翻译结果，不要解释。'},{role:'user',content:prompt}],stream:false,think:false,options:{num_predict:2000,temperature:0.1}},timeout:720000});\n      const content=r.message?.content||'';\n      const lines=content.split('\\n').map(l=>l.replace(/^\\d+[.\\s]+/,'').trim()).filter(l=>l.length>0&&!l.includes('待翻译')&&!l.includes('翻译结果'));\n      const mc=Math.min(b.length,lines.length);\n      for(let j=0;j<mc;j++){\n        const origIdx=offset+j;\n        if(lines[j]&&lines[j]!==b[j]){\n          tMap2[origIdx]=lines[j];\n          translatedCount++;\n        }\n      }\n      offset+=b.length;\n    }catch(e){errorCount++;console.log(`批次 ${i+1} 错误: ${e.message}`);}\n  }\n  tMap.forEach((p,idx)=>{\n    const tr=tMap2[idx];\n    if(tr){\n      if(p.f==='title')src.items[p.ii].title=tr;\n      else{\n        const ratio=tr.length/p.orig.length;\n        const tl=Math.min(Math.floor(p.full.length*ratio*1.2),180);\n        src.items[p.ii].description=tr.substring(0,tl)+(tl<tr.length?'...':'');\n      }\n    }\n  });\n}\n\nconst endTime=Date.now();\nconst durationSec=Math.round((endTime-startTime)/1000);\nconst durationMin=Math.floor(durationSec/60);\nconst durationRemain=durationSec%60;\nconst endTimeStr = new Date(endTime+8*3600000).toISOString().replace('T',' ').slice(0,19);\nconst stats={model:MODEL,host:OLLAMA_HOST,totalTexts,translatedCount,errorCount,durationSec,durationFormatted:`${durationMin}分${durationRemain}秒`,startTime:startTimeStr,endTime:endTimeStr};\nconsole.log(JSON.stringify(stats));\nreturn allData.map(s=>({json:{...s,_translationStats:stats}}));"},"position":[512,544],"type":"n8n-nodes-base.code","typeVersion":2},{"id":"b0a2c156-fb4a-4dd6-beb2-ebf8f22d5818","name":"格式化日报","onError":"continueRegularOutput","parameters":{"jsCode":"const allData = $input.all().map(i => i.json);\nconst config = $('初始化配置').first().json;\nconst date = config.date;\nconst sources = [{key:'TechCrunch',icon:'🐦',label:'TechCrunch 热门'},{key:'HackerNews',icon:'🔶',label:'HackerNews 热门'},{key:'ProductHunt',icon:'🚀',label:'Product Hunt 今日新品'}];\nconst dMap = new Map();for(const d of allData)dMap.set(d.source,d);\nconst results = sources.map(s=>{const r=dMap.get(s.key)||{items:[],error:null};return{...s,...r};});\nconst total = results.reduce((s,r)=>s+(r.items?.length||0),0);\nconst errors = results.filter(r=>r.error).map(r=>({source:r.key,msg:r.error}));\nconst now = new Date();const bj = new Date(now.getTime()+8*3600000);\nconst ts = bj.toISOString().replace('T',' ').slice(0,19)+' (北京时间)';\nconst transStats = allData.find(d=>d._translationStats)?._translationStats || {};\n\n// 清理描述字段\nfunction cleanDesc(desc, source) {\n  if (!desc) return '';\n  if (source === 'HackerNews') return '';\n  if (source === 'ProductHunt') {\n    return desc.replace(/\\s*(Discussion|讨论)\\s*\\|\\s*(Link|链接)\\s*/g, '').trim();\n  }\n  return desc.substring(0, 80);\n}\n\n// 格式化运行时间\nconst startTime = transStats.startTime || '-';\nconst endTime = transStats.endTime || '-';\nconst timeRange = startTime + '~' + endTime.split(' ')[1];\n\n// 获取翻译服务IP\nconst host = transStats.host || '';\nconst hostIp = host.includes('87') ? '87' : host.includes('102') ? '102' : '-';\n\nlet md = '';\nmd += `**📊 运行统计**\\n`;\nmd += `⏰ 运行时间: ${timeRange}\\n`;\nmd += `🤖 翻译服务: ${transStats.model || '未配置'} (${hostIp})\\n`;\nmd += `📄 翻译结果: ${transStats.translatedCount || 0}/${transStats.totalTexts || 0}条成功\\n`;\nmd += `⏱️ 翻译耗时: ${transStats.durationFormatted || '-'}\\n`;\nmd += `📡 数据源: TC:${results.find(r=>r.key==='TechCrunch')?.items?.length || 0} HN:${results.find(r=>r.key==='HackerNews')?.items?.length || 0} PH:${results.find(r=>r.key==='ProductHunt')?.items?.length || 0}\\n`;\nmd += `\\n---\\n`;\nif(errors.length===0)md+=`**✅ 所有数据源获取成功** | 📊 总文章数: ${total} 条\\n\\n`;\nelse{md+=`**⚠️ 数据获取状态**\\n✅ 成功: ${results.length-errors.length}/${results.length}\\n❌ 失败: ${errors.length}/${results.length}\\n📊 总文章数: ${total} 条\\n\\n`;errors.forEach(e=>{md+=`- **${e.source}**: ${e.msg}\\n`;});md+='\\n';}\nresults.forEach(r=>{md+=`\\n---\\n**${r.icon} ${r.label}**`;if(r.error){md+=` ❌ ${r.error}\\n\\n`;return;}const c=r.items?.length||0;md+=` (${c}条)\\n`;if(c===0){md+='> 暂无数据\\n\\n';return;}(r.items||[]).forEach((it,i)=>{const t=it.title||'(无标题)';const d=cleanDesc(it.description, r.key);const dStr=d?` — ${d}`:'';const sc=r.key==='HackerNews'&&it.points?` (${it.points}分)`:'';const lk=it.link?` [🔗查看详情](${it.link})`:'';md+=`${i+1}. **${t}**${sc}${dStr}${lk}\\n`;});md+='\\n';});\nmd+=`\\n---\\n*由 n8n 自动生成 | ${ts}*`;\nreturn [{json:{markdown:md,date,totalItems:total,errorCount:errors.length,errors,feishuWebhook:config.feishuWebhook,translationStats:transStats}}];"},"position":[720,272],"type":"n8n-nodes-base.code","typeVersion":2},{"continueOnFail":true,"disabled":true,"id":"b073c55f-ad5e-431c-9ceb-80849ad3a6c2","name":"保存Markdown","parameters":{"fileName":"=/tmp/tech-digest/tech-digest-{{ $json.date }}.md","operation":"write","options":{}},"position":[912,112],"type":"n8n-nodes-base.readWriteFile","typeVersion":1.1},{"id":"46c290ba-9f4a-4e14-9dc9-3ecb0cde38bd","name":"准备飞书消息","onError":"continueRegularOutput","parameters":{"jsCode":"const data = $input.first().json;\nconst md = data.markdown || '';\nconst trunc = md.length > 8000 ? md.substring(0, 7900) + '\\n\\n... (已截断)' : md;\nconst title = data.errorCount > 0 ? `📊 科技资讯日报 (⚠️ ${data.errorCount}个源失败)` : '📊 科技资讯日报';\nconst tmpl = data.errorCount > 0 ? 'red' : 'blue';\nconst payload = {msg_type:\"interactive\",card:{schema:\"2.0\",config:{wide_screen_mode:true},header:{title:{tag:\"plain_text\",content:`${title} ${data.date}`},template:tmpl},body:{elements:[{tag:\"markdown\",content:trunc}]}}};\nreturn [{json:{webhookUrl:data.feishuWebhook,payload,date:data.date,totalItems:data.totalItems,errorCount:data.errorCount,markdown:data.markdown}}];"},"position":[912,304],"type":"n8n-nodes-base.code","typeVersion":2},{"id":"8a53e99d-91c0-46a0-9b26-9ef397ce43ff","name":"发送飞书群","onError":"continueRegularOutput","parameters":{"headerParameters":{"parameters":[{"name":"Content-Type","value":"application/json"}]},"jsonBody":"={{ JSON.stringify($json.payload) }}","method":"POST","options":{"response":{"response":{"neverError":true}},"timeout":10000},"sendBody":true,"sendHeaders":true,"specifyBody":"json","url":"={{ $json.webhookUrl }}"},"position":[1120,304],"type":"n8n-nodes-base.httpRequest","typeVersion":4.1},{"id":"64c1ce74-a7da-49c7-9352-99e3b72a00cb","name":"输出结果","onError":"continueRegularOutput","parameters":{"jsCode":"// 从初始化配置获取日期\nconst initConfig = $('初始化配置').first().json;\nconst date = initConfig?.date || '未知日期';\n\n// 从格式化日报获取统计\nconst formatData = $('格式化日报').first().json;\nconst totalItems = formatData?.totalItems || 0;\nconst errorCount = formatData?.errorCount || 0;\nconst transStats = formatData?.translationStats || {};\n\n// 从当前输入获取飞书响应\nconst feishuResp = $input.first().json;\nlet feishuStatus = '未执行';\nif (feishuResp) {\n    const code = feishuResp.code ?? feishuResp.StatusCode;\n    if (code === 0) feishuStatus = '✅ 发送成功';\n    else if (code !== undefined) feishuStatus = `❌ API错误: ${code}`;\n    else if (feishuResp.statusCode) feishuStatus = feishuResp.statusCode === 200 ? '✅ 发送成功' : `❌ HTTP错误: ${feishuResp.statusCode}`;\n}\n\n// 翻译状态\nconst transStatus = transStats.model ? `${transStats.model} ${transStats.translatedCount}/${transStats.totalTexts}条` : '未配置';\n\nreturn [{ json: { \n    message: `✅ 日报生成完成: ${date}`, \n    totalItems, \n    errors: errorCount > 0 ? `${errorCount}个数据源失败` : '无', \n    feishuStatus,\n    translation: transStatus,\n    translationTime: transStats.durationFormatted || '-',\n    startTime: transStats.startTime || '-',\n    endTime: transStats.endTime || '-'\n} }];"},"position":[1344,208],"type":"n8n-nodes-base.code","typeVersion":2},{"id":"tech-daily-webhook-v3","name":"Tech Daily Webhook","parameters":{"httpMethod":"GET","options":{},"path":"tech-daily-trigger","responseMode":"lastNode"},"position":[-464,496],"type":"n8n-nodes-base.webhook","typeVersion":2.1,"webhookId":"31855a29-d66e-495e-9257-bb8219216684"},{"id":"ntfy-tech-daily","name":"ntfy科技资讯","type":"n8n-nodes-base.code","typeVersion":2,"position":[1120,496],"parameters":{"jsCode":"const data = $input.first().json;\nconst md = data.markdown || '';\ntry {\n    const ntfyUrl = $env.NTFY_URL + '/' + $env.NTFY_TOPIC;\n    const ntfyUser = $env.NTFY_USER;\n    const ntfyPass = $env.NTFY_PASS;\n    const ntfyResp = await this.helpers.httpRequest({\n        method: 'POST', url: ntfyUrl,\n        headers: {\n            'Title': 'Tech Daily ' + data.date,\n            'Priority': 'default',\n            'Tags': 'newspaper',\n            'Markdown': 'yes',\n            'Authorization': 'Basic ' + Buffer.from(ntfyUser + ':' + ntfyPass).toString('base64')\n        },\n        body: md, timeout: 10000\n    });\n    console.log('ntfy OK: ' + (ntfyResp.id || 'sent'));\n} catch(e) {\n    console.log('ntfy FAIL: ' + e.message);\n}\nreturn [{ json: data }];"}}],"connections":{"HackerNews RSS":{"main":[[{"index":0,"node":"解析HackerNews","type":"main"}]]},"Merge":{"main":[[{"index":0,"node":"准备批量翻译","type":"main"}]]},"ProductHunt RSS":{"main":[[{"index":0,"node":"解析ProductHunt","type":"main"}]]},"Tech Daily Webhook":{"main":[[{"index":0,"node":"初始化配置","type":"main"}]]},"TechCrunch RSS":{"main":[[{"index":0,"node":"解析TechCrunch","type":"main"}]]},"保存Markdown":{"main":[[{"index":0,"node":"输出结果","type":"main"}]]},"准备批量翻译":{"main":[[{"index":0,"node":"格式化日报","type":"main"}]]},"准备飞书消息":{"main":[[{"index":0,"node":"发送飞书群","type":"main"}]]},"初始化配置":{"main":[[{"index":0,"node":"TechCrunch RSS","type":"main"},{"index":0,"node":"HackerNews RSS","type":"main"},{"index":0,"node":"ProductHunt RSS","type":"main"}]]},"发送飞书群":{"main":[[{"index":0,"node":"ntfy科技资讯","type":"main"}]]},"手动触发":{"main":[[{"index":0,"node":"初始化配置","type":"main"}]]},"格式化日报":{"main":[[{"index":0,"node":"准备飞书消息","type":"main"}]]},"每日8点触发":{"main":[[{"index":0,"node":"初始化配置","type":"main"}]]},"解析HackerNews":{"main":[[{"index":1,"node":"Merge","type":"main"}]]},"解析ProductHunt":{"main":[[{"index":2,"node":"Merge","type":"main"}]]},"解析TechCrunch":{"main":[[{"index":0,"node":"Merge","type":"main"}]]},"ntfy科技资讯":{"main":[[{"index":0,"node":"输出结果","type":"main"}]]}},"settings":{"executionOrder":"v1","binaryMode":"separate","availableInMCP":false,"callerPolicy":"workflowsFromSameOwner"},"staticData":{"node:每日8点触发":{"recurrenceRules":[]}},"meta":null,"pinData":{},"versionId":"d5b9b6e1-2dfd-48d0-8a5e-20f2ab639626","activeVersionId":"d5b9b6e1-2dfd-48d0-8a5e-20f2ab639626","versionCounter":400,"triggerCount":2,"tags":[{"updatedAt":"2026-04-06T14:46:22.477Z","createdAt":"2026-04-06T14:46:22.477Z","id":"NwuVukc1cvERTXIT","name":"日报"},{"updatedAt":"2026-04-06T14:46:22.398Z","createdAt":"2026-04-06T14:46:22.398Z","id":"S6iLuO7971PO4YFM","name":"科技资讯"}],"shared":[{"updatedAt":"2026-04-07T08:58:01.501Z","createdAt":"2026-04-07T08:58:01.501Z","role":"workflow:owner","workflowId":"RhloJWkaU02qiNJO","projectId":"94SKIzKyQvxLVhiN","project":{"updatedAt":"2026-03-23T03:38:03.147Z","createdAt":"2026-03-22T00:50:45.910Z","id":"94SKIzKyQvxLVhiN","name":"leon wang <z7ping@outlook.com>","type":"personal","icon":null,"description":null}}]}]
+[
+  {
+    "updatedAt": "2026-07-09T11:00:46.469Z",
+    "createdAt": "2026-04-07T08:58:01.498Z",
+    "id": "RhloJWkaU02qiNJO",
+    "name": "科技资讯日报 v1.4.7",
+    "description": null,
+    "active": true,
+    "isArchived": false,
+    "nodes": [
+      {
+        "id": "ff65e550-86a1-450a-8065-fb32766ce18e",
+        "name": "手动触发",
+        "parameters": {},
+        "position": [
+          -464,
+          112
+        ],
+        "type": "n8n-nodes-base.manualTrigger",
+        "typeVersion": 1
+      },
+      {
+        "id": "5447b8c9-83c4-4cf2-bb6e-3e573ec80867",
+        "name": "每日8点触发",
+        "parameters": {
+          "rule": {
+            "interval": [
+              {
+                "expression": "0 8 * * *",
+                "field": "cronExpression"
+              }
+            ]
+          }
+        },
+        "position": [
+          -464,
+          304
+        ],
+        "type": "n8n-nodes-base.scheduleTrigger",
+        "typeVersion": 1.3
+      },
+      {
+        "id": "38057db3-cf70-4db7-a539-09d88613c007",
+        "name": "初始化配置",
+        "parameters": {
+          "jsCode": "function env(name, fallback = '') {\n  const value = $env[name];\n  return typeof value === 'string' && value.trim() ? value.trim() : fallback;\n}\nfunction dateText(date = new Date()) {\n  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(date);\n}\nconst input = $input.first()?.json || {};\nif (input.headers) {\n  const expected = env('N8N_02_WEBHOOK_TOKEN');\n  const received = input.headers['x-workflow-token'] || input.headers['X-Workflow-Token'] || '';\n  if (!expected || received !== expected) throw new Error('Webhook 鉴权失败');\n}\nconst config = {\n  date: dateText(), timezone: 'Asia/Shanghai',\n  feishuWebhook: env('N8N_02_FEISHU_WEBHOOK', env('N8N_01_FEISHU_WEBHOOK')),\n  ollamaHost: env('N8N_02_OLLAMA_HOST', env('N8N_01_OLLAMA_HOST')).replace(/^https?:\\/\\//, '').replace(/\\/$/, ''),\n  ollamaPort: env('N8N_02_OLLAMA_PORT', env('N8N_01_OLLAMA_PORT', '11434')),\n  ollamaModel: env('N8N_02_OLLAMA_MODEL', 'qwen3.5:2b'),\n  translationBatchSize: Math.min(5, Math.max(1, Number(env('N8N_02_TRANSLATION_BATCH_SIZE', '3')) || 3)),\n  lookbackHours: Math.max(24, Number(env('N8N_02_LOOKBACK_HOURS', '36')) || 36),\n  startTime: Date.now(), executionId: String($execution.id),\n};\nif (!config.feishuWebhook) throw new Error('缺少必要配置: N8N_02_FEISHU_WEBHOOK');\nconst state = $getWorkflowStaticData('global');\nconst now = Date.now();\nif (state.runLock && Number(state.runLock.expiresAt) > now && state.runLock.executionId !== config.executionId) {\n  throw new Error(`工作流已有执行 ${state.runLock.executionId}，拒绝并发运行`);\n}\nstate.runLock = { executionId: config.executionId, expiresAt: now + 22 * 60 * 1000 };\nreturn [{ json: config }];"
+        },
+        "position": [
+          -240,
+          208
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "id": "ef31c458-b611-47bc-bf8b-ffecacbe1d2c",
+        "name": "TechCrunch RSS",
+        "onError": "continueRegularOutput",
+        "parameters": {
+          "options": {
+            "response": {
+              "response": {
+                "fullResponse": true,
+                "neverError": true
+              }
+            },
+            "timeout": 15000
+          },
+          "url": "https://techcrunch.com/feed/"
+        },
+        "position": [
+          0,
+          0
+        ],
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.1
+      },
+      {
+        "id": "7ac1e620-5741-49dc-b17d-c97952f88a9a",
+        "name": "HackerNews RSS",
+        "onError": "continueRegularOutput",
+        "parameters": {
+          "options": {
+            "response": {
+              "response": {
+                "fullResponse": true,
+                "neverError": true
+              }
+            },
+            "timeout": 15000
+          },
+          "url": "https://hnrss.org/frontpage?points=50"
+        },
+        "position": [
+          0,
+          208
+        ],
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.1
+      },
+      {
+        "id": "5de5215b-fdeb-4718-8783-5d5d82f9145e",
+        "name": "ProductHunt RSS",
+        "onError": "continueRegularOutput",
+        "parameters": {
+          "options": {
+            "response": {
+              "response": {
+                "fullResponse": true,
+                "neverError": true
+              }
+            },
+            "timeout": 15000
+          },
+          "url": "https://www.producthunt.com/feed"
+        },
+        "position": [
+          0,
+          400
+        ],
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.1
+      },
+      {
+        "id": "6a13a007-d413-4411-a81a-0365e452fb50",
+        "name": "解析TechCrunch",
+        "onError": "continueRegularOutput",
+        "parameters": {
+          "jsCode": "const response = $input.first().json;\n  const config = $('初始化配置').first().json;\n  const source = 'TechCrunch';\n  const body = response.data || response.body || '';\n  const status = Number(response.statusCode || 0);\n  if (status !== 200 || typeof body !== 'string' || body.length < 100) {\n    return [{ json: { source, items: [], rawCount: 0, count: 0, error: `获取失败: HTTP ${status || '?'}` } }];\n  }\n  const { text, tag, validLink, inLookback } = (function xmlHelpers() {\n  function decodeXml(value = '') {\n    const named = { amp: '&', lt: '<', gt: '>', quot: '\"', apos: \"'\", nbsp: ' ', ndash: '–', mdash: '—', hellip: '…', ldquo: '“', rdquo: '”', lsquo: '‘', rsquo: '’' };\n    return String(value)\n      .replace(/<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>/g, '$1')\n      .replace(/&#x([0-9a-f]+);/gi, (_, code) => String.fromCodePoint(parseInt(code, 16)))\n      .replace(/&#(\\d+);/g, (_, code) => String.fromCodePoint(parseInt(code, 10)))\n      .replace(/&([a-z]+);/gi, (match, name) => named[name.toLowerCase()] ?? match);\n  }\n  function text(value = '') {\n    return decodeXml(value).replace(/<[^>]+>/g, ' ').replace(/\\s+/g, ' ').trim();\n  }\n  function tag(xml, name) {\n    return xml.match(new RegExp(`<${name}(?:\\\\s[^>]*)?>([\\\\s\\\\S]*?)<\\\\/${name}>`, 'i'))?.[1] || '';\n  }\n  function validLink(link) {\n    const value = decodeXml(link).trim();\n    return /^https?:\\/\\/[^\\s<>\"]+$/i.test(value) ? value : '';\n  }\n  function inLookback(dateValue, hours) {\n    const time = Date.parse(dateValue);\n    return Number.isFinite(time) && time >= Date.now() - hours * 3600000;\n  }\n  return { decodeXml, text, tag, validLink, inLookback };\n})();\n  const blocks = [...body.matchAll(/<item[\\s>]*([\\s\\S]*?)<\\/item>/gi)].map((match) => match[1]);\n  const items = [];\n  for (const xml of blocks) {\n    const title = text(tag(xml, 'title'));\n    const link = validLink(text(tag(xml, 'link')));\n    const description = text(tag(xml, 'description')).substring(0, 300);\n    const publishedAt = text(tag(xml, 'pubDate'));\n    if (title && link && inLookback(publishedAt, config.lookbackHours)) {\n      const points = Number(description.match(/Points:\\s*(\\d+)/i)?.[1] || 0);\n      items.push({ title, link, description, publishedAt, points, author: text(tag(xml, 'dc:creator')) });\n    }\n    if (items.length >= 10) break;\n  }\n  return [{ json: {\n    source, items, rawCount: blocks.length, count: items.length,\n    error: items.length ? null : '解析结果为空：Feed 格式可能变化，或回溯窗口内无新内容',\n  } }];"
+        },
+        "position": [
+          240,
+          0
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "id": "a5895384-1310-4eaf-af5d-0a287c35dfd4",
+        "name": "解析HackerNews",
+        "onError": "continueRegularOutput",
+        "parameters": {
+          "jsCode": "const response = $input.first().json;\n  const config = $('初始化配置').first().json;\n  const source = 'HackerNews';\n  const body = response.data || response.body || '';\n  const status = Number(response.statusCode || 0);\n  if (status !== 200 || typeof body !== 'string' || body.length < 100) {\n    return [{ json: { source, items: [], rawCount: 0, count: 0, error: `获取失败: HTTP ${status || '?'}` } }];\n  }\n  const { text, tag, validLink, inLookback } = (function xmlHelpers() {\n  function decodeXml(value = '') {\n    const named = { amp: '&', lt: '<', gt: '>', quot: '\"', apos: \"'\", nbsp: ' ', ndash: '–', mdash: '—', hellip: '…', ldquo: '“', rdquo: '”', lsquo: '‘', rsquo: '’' };\n    return String(value)\n      .replace(/<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>/g, '$1')\n      .replace(/&#x([0-9a-f]+);/gi, (_, code) => String.fromCodePoint(parseInt(code, 16)))\n      .replace(/&#(\\d+);/g, (_, code) => String.fromCodePoint(parseInt(code, 10)))\n      .replace(/&([a-z]+);/gi, (match, name) => named[name.toLowerCase()] ?? match);\n  }\n  function text(value = '') {\n    return decodeXml(value).replace(/<[^>]+>/g, ' ').replace(/\\s+/g, ' ').trim();\n  }\n  function tag(xml, name) {\n    return xml.match(new RegExp(`<${name}(?:\\\\s[^>]*)?>([\\\\s\\\\S]*?)<\\\\/${name}>`, 'i'))?.[1] || '';\n  }\n  function validLink(link) {\n    const value = decodeXml(link).trim();\n    return /^https?:\\/\\/[^\\s<>\"]+$/i.test(value) ? value : '';\n  }\n  function inLookback(dateValue, hours) {\n    const time = Date.parse(dateValue);\n    return Number.isFinite(time) && time >= Date.now() - hours * 3600000;\n  }\n  return { decodeXml, text, tag, validLink, inLookback };\n})();\n  const blocks = [...body.matchAll(/<item[\\s>]*([\\s\\S]*?)<\\/item>/gi)].map((match) => match[1]);\n  const items = [];\n  for (const xml of blocks) {\n    const title = text(tag(xml, 'title'));\n    const link = validLink(text(tag(xml, 'link')));\n    const metadata = text(tag(xml, 'description')).substring(0, 500);\n    const publishedAt = text(tag(xml, 'pubDate'));\n    if (title && link && inLookback(publishedAt, config.lookbackHours)) {\n      const points = Number(metadata.match(/Points:\\s*(\\d+)/i)?.[1] || 0);\n      const commentsCount = Number(metadata.match(/#\\s*Comments:\\s*(\\d+)/i)?.[1] || 0);\n      const commentsUrl = validLink(text(tag(xml, 'comments')) || metadata.match(/Comments URL:\\s*(https?:\\/\\/\\S+)/i)?.[1] || '');\n      items.push({ title, link, description: '', publishedAt, points, commentsCount, commentsUrl, author: text(tag(xml, 'dc:creator')) });\n    }\n    if (items.length >= 10) break;\n  }\n  return [{ json: {\n    source, items, rawCount: blocks.length, count: items.length,\n    error: items.length ? null : '解析结果为空：Feed 格式可能变化，或回溯窗口内无新内容',\n  } }];"
+        },
+        "position": [
+          240,
+          208
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "id": "219fcc18-14bb-4840-98b5-92783fdf951b",
+        "name": "解析ProductHunt",
+        "parameters": {
+          "jsCode": "const response = $input.first().json;\n  const config = $('初始化配置').first().json;\n  const source = 'ProductHunt';\n  const body = response.data || response.body || '';\n  const status = Number(response.statusCode || 0);\n  if (status !== 200 || typeof body !== 'string' || body.length < 100) {\n    return [{ json: { source, items: [], rawCount: 0, count: 0, error: `获取失败: HTTP ${status || '?'}` } }];\n  }\n  const { text, tag, validLink, inLookback } = (function xmlHelpers() {\n  function decodeXml(value = '') {\n    const named = { amp: '&', lt: '<', gt: '>', quot: '\"', apos: \"'\", nbsp: ' ', ndash: '–', mdash: '—', hellip: '…', ldquo: '“', rdquo: '”', lsquo: '‘', rsquo: '’' };\n    return String(value)\n      .replace(/<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>/g, '$1')\n      .replace(/&#x([0-9a-f]+);/gi, (_, code) => String.fromCodePoint(parseInt(code, 16)))\n      .replace(/&#(\\d+);/g, (_, code) => String.fromCodePoint(parseInt(code, 10)))\n      .replace(/&([a-z]+);/gi, (match, name) => named[name.toLowerCase()] ?? match);\n  }\n  function text(value = '') {\n    return decodeXml(value).replace(/<[^>]+>/g, ' ').replace(/\\s+/g, ' ').trim();\n  }\n  function tag(xml, name) {\n    return xml.match(new RegExp(`<${name}(?:\\\\s[^>]*)?>([\\\\s\\\\S]*?)<\\\\/${name}>`, 'i'))?.[1] || '';\n  }\n  function validLink(link) {\n    const value = decodeXml(link).trim();\n    return /^https?:\\/\\/[^\\s<>\"]+$/i.test(value) ? value : '';\n  }\n  function inLookback(dateValue, hours) {\n    const time = Date.parse(dateValue);\n    return Number.isFinite(time) && time >= Date.now() - hours * 3600000;\n  }\n  return { decodeXml, text, tag, validLink, inLookback };\n})();\n  const blocks = [...body.matchAll(/<entry[\\s>]*([\\s\\S]*?)<\\/entry>/gi)].map((match) => match[1]);\n  const items = [];\n  for (const xml of blocks) {\n    const title = text(tag(xml, 'title'));\n    const linkTags = [...xml.matchAll(/<link\\b[^>]*>/gi)].map((match) => match[0]);\n    const preferred = linkTags.find((value) => /rel=[\"']alternate[\"']/i.test(value)) || linkTags[0] || '';\n    const link = validLink(preferred.match(/href=[\"']([^\"']+)[\"']/i)?.[1] || '');\n    const description = text(tag(xml, 'content') || tag(xml, 'summary')).substring(0, 300);\n    const publishedAt = text(tag(xml, 'published') || tag(xml, 'updated'));\n    if (title && link && inLookback(publishedAt, config.lookbackHours)) items.push({ title, link, description, publishedAt });\n    if (items.length >= 10) break;\n  }\n  return [{ json: {\n    source, items, rawCount: blocks.length, count: items.length,\n    error: items.length ? null : '解析结果为空：Feed 格式可能变化，或回溯窗口内无新内容',\n  } }];"
+        },
+        "position": [
+          240,
+          400
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "id": "fe3e301a-5a13-4d53-a292-3c0fc0a497b1",
+        "name": "Merge",
+        "parameters": {
+          "numberInputs": 3
+        },
+        "position": [
+          512,
+          192
+        ],
+        "type": "n8n-nodes-base.merge",
+        "typeVersion": 3.2
+      },
+      {
+        "id": "4c3e8fde-4b1b-4858-8689-d87e085bc9a9",
+        "name": "准备批量翻译",
+        "parameters": {
+          "jsCode": "const allData = $input.all().map((item) => item.json);\nconst config = $('初始化配置').first().json;\nconst state = $getWorkflowStaticData('global');\nconst rawSeenLinks = state.seenLinks || {};\nconst retention = Date.now() - 7 * 86400000;\nconst canonicalLink = (value) => {\n  const match = String(value || '').trim().match(/^(https?):\\/\\/([^\\/?#\\s]+)(\\/[^?#\\s]*)?(?:\\?([^#\\s]*))?(?:#.*)?$/i);\n  if (!match) return '';\n  const host = match[2].toLowerCase();\n  let pathname = match[3] || '/';\n  if (pathname.length > 1) pathname = pathname.replace(/\\/+$/, '');\n  const query = (match[4] || '').split('&').filter(Boolean).filter((part) => {\n    const rawKey = part.split('=', 1)[0];\n    let key = rawKey;\n    try { key = decodeURIComponent(rawKey.replace(/\\+/g, ' ')); } catch {}\n    return !/^(utm_|fbclid$|gclid$)/i.test(key);\n  }).sort().join('&');\n  return 'https://' + host + pathname + (query ? '?' + query : '');\n};\nconst seenLinks = {};\nfor (const [link, time] of Object.entries(rawSeenLinks)) {\n  const key = canonicalLink(link);\n  if (key && Number(time) >= retention) seenLinks[key] = Math.max(Number(time) || 0, seenLinks[key] || 0);\n}\nconst currentSeen = new Set();\nlet dedupSkipped = 0;\nfor (const source of allData) {\n  const before = source.items?.length || 0;\n  source.items = (source.items || []).filter((item) => {\n    const key = canonicalLink(item.link);\n    if (!key || seenLinks[key] || currentSeen.has(key)) return false;\n    currentSeen.add(key); item.link = key; return true;\n  });\n  source.dedupSkipped = before - source.items.length;\n  dedupSkipped += source.dedupSkipped;\n}\nfunction clean(value) { return String(value || '').replace(/\\s+/g, ' ').trim(); }\nfunction needsTranslation(value) {\n  const compact = clean(value).replace(/\\s/g, '');\n  const letters = (compact.match(/[a-zA-Z]/g) || []).length;\n  return compact.length >= 5 && letters > 10 && letters / compact.length > 0.6;\n}\nconst metadataTitle = /^(?:(?:评论|讨论)(?:链接|地址|url)|(?:comments?|discussion|article)\\s+url\\b|points?\\s*[:：]|点数\\s*[:：])/i;\nconst plans = allData.map((source) => {\n  const entries = [];\n  (source.items || []).forEach((item, index) => {\n    item.originalTitle = clean(item.title);\n    if (needsTranslation(item.title)) entries.push({ id: source.source + ':' + index + ':title', index, field: 'title', text: clean(item.title).substring(0, 300) });\n    if (source.source !== 'HackerNews' && needsTranslation(item.description)) entries.push({ id: source.source + ':' + index + ':description', index, field: 'description', text: clean(item.description).substring(0, 180) });\n  });\n  return { source, entries };\n});\nconst totalTexts = plans.reduce((sum, plan) => sum + plan.entries.length, 0);\nconst startedAt = Date.now();\nconst deadline = startedAt + 180000;\nlet translatedCount = 0;\nlet budgetExceeded = false;\nconst errors = [];\nasync function translateEntries(entries) {\n  const remaining = deadline - Date.now();\n  if (remaining <= 0) throw new Error('翻译总预算已耗尽');\n  const ids = entries.map((entry) => entry.id);\n  const response = await this.helpers.httpRequest({\n    method: 'POST', url: `http://${config.ollamaHost}:${config.ollamaPort}/api/generate`,\n    headers: { 'Content-Type': 'application/json' },\n    body: {\n      model: config.ollamaModel,\n      system: '你是翻译器。输入是带稳定 id 的 JSON 对象数组。逐项把 text 翻译成简洁中文，原样返回对应 id。不得交换、合并或解释内容。',\n      prompt: JSON.stringify(entries.map(({ id, text }) => ({ id, text }))),\n      format: {\n        type: 'object',\n        properties: { translations: { type: 'array', minItems: entries.length, maxItems: entries.length, items: { type: 'object', properties: { id: { type: 'string', enum: ids }, text: { type: 'string' } }, required: ['id', 'text'] } } },\n        required: ['translations'],\n      },\n      stream: false, think: false, keep_alive: '30m',\n      options: { num_predict: Math.min(700, Math.max(140, entries.length * 110)), temperature: 0 },\n    },\n    timeout: Math.max(5000, Math.min(60000, remaining)),\n  });\n  const parsed = JSON.parse(response.response || '{}');\n  const rows = Array.isArray(parsed) ? parsed : parsed.translations;\n  if (!Array.isArray(rows) || rows.length !== entries.length) throw new Error('翻译结果数量不匹配');\n  const result = new Map();\n  for (const row of rows) {\n    if (!row || !ids.includes(String(row.id)) || typeof row.text !== 'string' || result.has(String(row.id))) throw new Error('翻译结果 ID 无效或重复');\n    result.set(String(row.id), row.text.trim());\n  }\n  if (ids.some((id) => !result.has(id))) throw new Error('翻译结果 ID 缺失');\n  return result;\n}\nif (config.ollamaHost) {\n  outer: for (const plan of plans) {\n    const batchSize = config.translationBatchSize || 3;\n    for (let offset = 0; offset < plan.entries.length; offset += batchSize) {\n      if (Date.now() >= deadline) { budgetExceeded = true; errors.push('翻译总预算 180 秒已耗尽，剩余内容保留原文'); break outer; }\n      const batch = plan.entries.slice(offset, offset + batchSize);\n      let translated = null;\n      try { translated = await translateEntries.call(this, batch); }\n      catch (batchError) {\n        errors.push(`${plan.source.source} 第${Math.floor(offset / batchSize) + 1}批失败，改为单条重试: ${batchError.message}`);\n        translated = new Map();\n        for (const entry of batch) {\n          if (Date.now() >= deadline) { budgetExceeded = true; continue; }\n          try {\n            const one = await translateEntries.call(this, [entry]);\n            translated.set(entry.id, one.get(entry.id) || '');\n          } catch (singleError) { errors.push(`${plan.source.source} 单条失败: ${singleError.message}`); }\n        }\n      }\n      for (const entry of batch) {\n        const value = translated.get(entry.id);\n        if (!value) continue;\n        if (entry.field === 'title' && metadataTitle.test(value)) {\n          errors.push(`${plan.source.source} 标题翻译疑似元数据，已回退原文: ${entry.id}`);\n          continue;\n        }\n        plan.source.items[entry.index][entry.field] = value;\n        translatedCount++;\n      }\n    }\n  }\n} else errors.push('Ollama 未配置，已保留英文原文');\nconst endedAt = Date.now();\nfunction timeText(timestamp) {\n  return new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(new Date(timestamp)).replace(/\\//g, '-');\n}\nconst durationSec = Math.round((endedAt - startedAt) / 1000);\nconst stats = {\n  model: config.ollamaModel, totalTexts, translatedCount, fallbackCount: Math.max(0, totalTexts - translatedCount),\n  errors, budgetExceeded, dedupSkipped, durationSec,\n  durationFormatted: `${Math.floor(durationSec / 60)}分${durationSec % 60}秒`, startTime: timeText(startedAt), endTime: timeText(endedAt),\n};\nreturn allData.map((source) => ({ json: { ...source, _translationStats: stats } }));"
+        },
+        "position": [
+          512,
+          544
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "id": "b0a2c156-fb4a-4dd6-beb2-ebf8f22d5818",
+        "name": "格式化日报",
+        "onError": "continueRegularOutput",
+        "parameters": {
+          "jsCode": "const allData = $input.all().map((item) => item.json);\n  const config = $('初始化配置').first().json;\n  const definitions = [\n    { key: 'TechCrunch', icon: '🐦', label: 'TechCrunch 热门' },\n    { key: 'HackerNews', icon: '🔶', label: 'HackerNews 热门' },\n    { key: 'ProductHunt', icon: '🚀', label: 'Product Hunt 今日新品' },\n  ];\n  const map = new Map(allData.map((item) => [item.source, item]));\n  const results = definitions.map((definition) => ({ ...definition, ...(map.get(definition.key) || { items: [], error: '来源未返回结果' }) }));\n  const errors = results.filter((result) => result.error).map((result) => ({ source: result.key, message: result.error }));\n  const totalItems = results.reduce((sum, result) => sum + (result.items?.length || 0), 0);\n  const stats = allData.find((item) => item._translationStats)?._translationStats || {};\n  const escapeMd = (value) => String(value || '').replace(/([\\\\*_[\\]()`>])/g, '\\\\$1').replace(/\\s+/g, ' ').trim();\n  const safeUrl = (value) => { const link = String(value || '').trim(); return /^https?:\\/\\/[^\\s<>\"]+$/i.test(link) ? link : ''; };\n  const metadataTitle = /^(?:(?:评论|讨论)(?:链接|地址|url)|(?:comments?|discussion|article)\\s+url\\b|points?\\s*[:：]|点数\\s*[:：])/i;\n  const cleanDescription = (value) => String(value || '').replace(/\\s*(?:(?:comments?|discussion)(?:\\s+(?:url|link))?|(?:评论|讨论)(?:链接|地址|url)?)\\s*[:：]?\\s*(?:https?:\\/\\/\\S+)?\\s*$/i, '').trim();\n  let markdown = '**📊 运行统计**\\n';\n  markdown += `⏰ 运行时间: ${stats.startTime || '-'} ~ ${(stats.endTime || '').split(' ').pop() || '-'}\\n`;\n  markdown += `🤖 翻译模型: ${escapeMd(stats.model || '未配置')}\\n`;\n  markdown += `📄 翻译结果: ${stats.translatedCount || 0}/${stats.totalTexts || 0} 条\\n`;\n  markdown += `♻️ 跨日去重: ${stats.dedupSkipped || 0} 条\\n`;\n  markdown += `⏱️ 翻译耗时: ${stats.durationFormatted || '-'}\\n`;\n  if (stats.errors?.length) markdown += `⚠️ 翻译异常: ${stats.errors.map(escapeMd).join('；')}\\n`;\n  markdown += '\\n---\\n';\n  markdown += errors.length ? `**⚠️ 数据源异常 ${errors.length}/${results.length}**\\n` : `**✅ 所有数据源获取成功** | 📊 新文章: ${totalItems} 条\\n`;\n  for (const error of errors) markdown += `- **${error.source}**: ${escapeMd(error.message)}\\n`;\n  for (const result of results) {\n    markdown += `\\n---\\n**${result.icon} ${result.label}** (${result.items?.length || 0}条)\\n`;\n    if (result.error) { markdown += `> ${escapeMd(result.error)}\\n`; continue; }\n    if (!result.items?.length) { markdown += '> 暂无未推送的新内容\\n'; continue; }\n    result.items.forEach((item, index) => {\n      const candidateTitle = String(item.title || '').trim();\n      const safeTitle = metadataTitle.test(candidateTitle) ? (item.originalTitle || '(无标题)') : (candidateTitle || item.originalTitle || '(无标题)');\n      const title = escapeMd(safeTitle);\n      const description = result.key === 'HackerNews' ? '' : escapeMd(cleanDescription(item.description || '')).substring(0, 100);\n      const points = result.key === 'HackerNews' && item.points ? ` (${item.points}分)` : '';\n      const link = safeUrl(item.link);\n      const commentsUrl = result.key === 'HackerNews' ? safeUrl(item.commentsUrl) : '';\n      const commentsLabel = item.commentsCount ? `💬评论 ${item.commentsCount}` : '💬查看评论';\n      markdown += `${index + 1}. **${title}**${points}${description ? ` — ${description}` : ''}${link ? ` [🔗原文](${link})` : ''}${commentsUrl ? ` [${commentsLabel}](${commentsUrl})` : ''}\\n`;\n    });\n  }\n  const generatedAt = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false, dateStyle: 'short', timeStyle: 'medium' }).format(new Date());\n  markdown += `\\n---\\n*由 n8n 自动生成 | ${generatedAt} (北京时间)*`;\n  const deliveredLinks = results.flatMap((result) => (result.items || []).map((item) => item.link)).filter(Boolean);\n  return [{ json: {\n    markdown, date: config.date, totalItems, errorCount: errors.length, errors,\n    feishuWebhook: config.feishuWebhook, translationStats: stats, deliveredLinks,\n  } }];"
+        },
+        "position": [
+          720,
+          272
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "id": "46c290ba-9f4a-4e14-9dc9-3ecb0cde38bd",
+        "name": "准备飞书消息",
+        "onError": "continueRegularOutput",
+        "parameters": {
+          "jsCode": "const data = $input.first().json;\n  let content = data.markdown || '';\n  if (content.length > 7900) {\n    const cut = content.lastIndexOf('\\n', 7800);\n    content = `${content.substring(0, cut > 1000 ? cut : 7800)}\\n\\n...（内容过长，已按完整行截断）`;\n  }\n  const title = data.errorCount > 0 ? `📊 科技资讯日报（${data.errorCount}个源异常）` : '📊 科技资讯日报';\n  const payload = {\n    msg_type: 'interactive',\n    card: {\n      schema: '2.0', config: { wide_screen_mode: true },\n      header: { title: { tag: 'plain_text', content: `${title} ${data.date}` }, template: data.errorCount > 0 ? 'orange' : 'blue' },\n      body: { elements: [{ tag: 'markdown', content }] },\n    },\n  };\n  const feishuDeliveredLinks = (data.deliveredLinks || []).filter((link) => content.includes(link));\n  return [{ json: { ...data, payload, feishuDeliveredLinks } }];"
+        },
+        "position": [
+          912,
+          304
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "id": "8a53e99d-91c0-46a0-9b26-9ef397ce43ff",
+        "name": "发送飞书群",
+        "parameters": {
+          "jsCode": "const data = $input.first().json;\n  let lastError = '';\n  for (let attempt = 1; attempt <= 2; attempt++) {\n    try {\n      const response = await this.helpers.httpRequest({\n        method: 'POST', url: data.feishuWebhook,\n        headers: { 'Content-Type': 'application/json' }, body: data.payload, timeout: 10000,\n      });\n      if (response.code !== 0) throw new Error(response.msg || `code=${response.code}`);\n      return [{ json: { ...data, feishuOk: true, feishuResponse: response } }];\n    } catch (error) {\n      lastError = error.message;\n      if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 1000));\n    }\n  }\n  return [{ json: { ...data, feishuOk: false, feishuError: lastError } }];"
+        },
+        "position": [
+          1120,
+          304
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "id": "64c1ce74-a7da-49c7-9352-99e3b72a00cb",
+        "name": "输出结果",
+        "parameters": {
+          "jsCode": "const data = $input.first().json;\nconst stats = data.translationStats || {};\nconst state = $getWorkflowStaticData('global');\nif (state.runLock?.executionId === $('初始化配置').first().json.executionId) delete state.runLock;\nconst delivered = Boolean(data.feishuOk);\nif (!delivered) throw new Error(`飞书主通道通知失败: ${data.feishuError || '未知错误'}；ntfy=${data.ntfyOk ? '已发送辅助告警' : (data.ntfyError || (data.ntfySkipped ? '未配置' : '失败'))}`);\nconst confirmedLinks = new Set(data.feishuDeliveredLinks || []);\nstate.seenLinks = state.seenLinks || {};\nconst now = Date.now();\nfor (const link of confirmedLinks) state.seenLinks[link] = now;\nconst retention = now - 7 * 86400000;\nfor (const [link, time] of Object.entries(state.seenLinks)) if (Number(time) < retention) delete state.seenLinks[link];\nconst channels = [\n  '飞书✅',\n  data.ntfySkipped ? 'ntfy⏭️未配置' : (data.ntfyOk ? 'ntfy✅' : (data.ntfyPartial ? `ntfy⚠️部分成功(${data.ntfyError || ''})` : `ntfy❌${data.ntfyError ? `(${data.ntfyError})` : ''}`)),\n];\nreturn [{ json: {\n  ok: true, message: `✅ 科技资讯日报处理完成: ${data.date}`, totalItems: data.totalItems || 0,\n  sourceErrors: data.errorCount || 0, deliveredLinks: confirmedLinks.size, notifications: channels,\n  translation: `${stats.model || '未配置'} ${stats.translatedCount || 0}/${stats.totalTexts || 0}条，原文回退 ${stats.fallbackCount || 0}条`,\n  translationErrors: stats.errors || [], translationBudgetExceeded: Boolean(stats.budgetExceeded), translationTime: stats.durationFormatted || '-',\n} }];"
+        },
+        "position": [
+          1344,
+          208
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "id": "tech-daily-webhook-v3",
+        "name": "Tech Daily Webhook",
+        "parameters": {
+          "httpMethod": "POST",
+          "path": "tech-daily-trigger",
+          "responseMode": "lastNode",
+          "options": {}
+        },
+        "position": [
+          -464,
+          496
+        ],
+        "type": "n8n-nodes-base.webhook",
+        "typeVersion": 2.1,
+        "webhookId": "31855a29-d66e-495e-9257-bb8219216684",
+        "disabled": true
+      },
+      {
+        "id": "ntfy-tech-daily",
+        "name": "ntfy科技资讯",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          1120,
+          496
+        ],
+        "parameters": {
+          "jsCode": "const data = $input.first().json;\n  const baseUrl = ($env.NTFY_URL || '').replace(/\\/$/, '');\n  const topic = $env.NTFY_TOPIC || '';\n  if (!baseUrl || !topic) return [{ json: { ...data, ntfyOk: false, ntfySkipped: true } }];\n  try {\n    const headers = { Title: `Tech Daily ${data.date}`, Priority: 'default', Tags: 'newspaper', Markdown: 'yes' };\n    if ($env.NTFY_USER && $env.NTFY_PASS) headers.Authorization = `Basic ${Buffer.from(`${$env.NTFY_USER}:${$env.NTFY_PASS}`).toString('base64')}`;\n    const lines = String(data.markdown || '').split('\\n');\n    const chunks = [];\n    let chunk = '';\n    for (const line of lines) {\n      if (chunk && `${chunk}\\n${line}`.length > 3500) { chunks.push(chunk); chunk = line; }\n      else chunk = chunk ? `${chunk}\\n${line}` : line;\n    }\n    if (chunk) chunks.push(chunk);\n    const ntfyDeliveredLinks = [];\n    const responses = [];\n    const errors = [];\n    for (let index = 0; index < chunks.length; index++) {\n      let sent = false;\n      for (let attempt = 1; attempt <= 2; attempt++) {\n        try {\n          const chunkHeaders = { ...headers, Title: chunks.length > 1 ? `${headers.Title} (${index + 1}/${chunks.length})` : headers.Title };\n          responses.push(await this.helpers.httpRequest({ method: 'POST', url: `${baseUrl}/${topic}`, headers: chunkHeaders, body: chunks[index], timeout: 10000 }));\n          sent = true;\n          for (const link of data.deliveredLinks || []) if (chunks[index].includes(link)) ntfyDeliveredLinks.push(link);\n          break;\n        } catch (error) { if (attempt === 2) errors.push(`第${index + 1}段: ${error.message}`); else await new Promise((resolve) => setTimeout(resolve, 1000)); }\n      }\n      if (!sent) continue;\n    }\n    const ntfyOk = errors.length === 0;\n    const ntfyPartial = !ntfyOk && ntfyDeliveredLinks.length > 0;\n    return [{ json: { ...data, ntfyOk, ntfyPartial, ntfySkipped: false, ntfyResponse: responses, ntfyDeliveredLinks: [...new Set(ntfyDeliveredLinks)], ntfyError: errors.join('；') } }];\n  } catch (error) {\n    return [{ json: { ...data, ntfyOk: false, ntfySkipped: false, ntfyError: error.message } }];\n  }"
+        }
+      }
+    ],
+    "connections": {
+      "HackerNews RSS": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "解析HackerNews",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Merge": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "准备批量翻译",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "ProductHunt RSS": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "解析ProductHunt",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Tech Daily Webhook": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "初始化配置",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "TechCrunch RSS": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "解析TechCrunch",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "准备批量翻译": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "格式化日报",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "准备飞书消息": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "发送飞书群",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "初始化配置": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "TechCrunch RSS",
+              "type": "main"
+            },
+            {
+              "index": 0,
+              "node": "HackerNews RSS",
+              "type": "main"
+            },
+            {
+              "index": 0,
+              "node": "ProductHunt RSS",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "发送飞书群": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "ntfy科技资讯",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "手动触发": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "初始化配置",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "格式化日报": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "准备飞书消息",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "每日8点触发": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "初始化配置",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "解析HackerNews": {
+        "main": [
+          [
+            {
+              "index": 1,
+              "node": "Merge",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "解析ProductHunt": {
+        "main": [
+          [
+            {
+              "index": 2,
+              "node": "Merge",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "解析TechCrunch": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Merge",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "ntfy科技资讯": {
+        "main": [
+          [
+            {
+              "node": "输出结果",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      }
+    },
+    "settings": {
+      "executionOrder": "v1",
+      "availableInMCP": false,
+      "callerPolicy": "workflowsFromSameOwner",
+      "timezone": "Asia/Shanghai",
+      "executionTimeout": 1200
+    },
+    "staticData": {
+      "node:每日8点触发": {
+        "recurrenceRules": []
+      }
+    },
+    "pinData": {},
+    "versionId": "d5b9b6e1-2dfd-48d0-8a5e-20f2ab639626",
+    "activeVersionId": "d5b9b6e1-2dfd-48d0-8a5e-20f2ab639626",
+    "versionCounter": 400,
+    "triggerCount": 2,
+    "tags": [
+      {
+        "updatedAt": "2026-04-06T14:46:22.477Z",
+        "createdAt": "2026-04-06T14:46:22.477Z",
+        "id": "NwuVukc1cvERTXIT",
+        "name": "日报"
+      },
+      {
+        "updatedAt": "2026-04-06T14:46:22.398Z",
+        "createdAt": "2026-04-06T14:46:22.398Z",
+        "id": "S6iLuO7971PO4YFM",
+        "name": "科技资讯"
+      }
+    ]
+  }
+]
