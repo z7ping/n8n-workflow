@@ -1,1 +1,446 @@
-[{"updatedAt":"2026-07-31T03:09:25.915Z","createdAt":"2026-06-15T04:51:53.255Z","id":"cD9h2OAuFYLkJzCb","name":"GitHub Trending AI 每日追踪","description":null,"active":true,"isArchived":false,"nodes":[{"parameters":{"path":"github-trending-trigger","responseMode":"lastNode","options":{}},"id":"webhook","name":"GitHub Trending Webhook","position":[-464,608],"type":"n8n-nodes-base.webhook","typeVersion":2.1,"webhookId":"github-trending-test"},{"parameters":{"rule":{"interval":[{"field":"cronExpression","expression":"0 9 * * *"}]}},"id":"schedule","name":"每日9点触发","position":[-464,208],"type":"n8n-nodes-base.scheduleTrigger","typeVersion":1.3},{"parameters":{},"id":"manual","name":"手动触发","position":[-464,400],"type":"n8n-nodes-base.manualTrigger","typeVersion":1},{"parameters":{"jsCode":"const today = new Date().toISOString().slice(0, 10);\nconst FEISHU_WEBHOOK = $env.N8N_01_FEISHU_WEBHOOK || 'YOUR_N8N_01_FEISHU_WEBHOOK';\nconst BITABLE_APP = $env.N8N_01_FEISHU_BITABLE_ID || 'YOUR_N8N_01_FEISHU_BITABLE_ID';\nconst BITABLE_TABLE = $env.N8N_01_FEISHU_TABLE_CLASSIC || 'YOUR_N8N_01_FEISHU_TABLE_CLASSIC';\nconst GITHUB_TOKEN = $env.N8N_01_GITHUB_TOKEN || '';\nconst startTime = Date.now();\nreturn [{ json: { date: today, feishuWebhook: FEISHU_WEBHOOK, bitableApp: BITABLE_APP, bitableTable: BITABLE_TABLE, githubToken: GITHUB_TOKEN, startTime } }];"},"id":"config","name":"初始化配置","position":[-240,304],"type":"n8n-nodes-base.code","typeVersion":2},{"parameters":{"jsCode":"const config = $('初始化配置').first().json;\nconst GITHUB_TOKEN = config.githubToken;\nconst keywords = 'llm OR ai OR agent OR mcp OR claude OR agentic';\nconst perPage = 100;\n\n// 三段分层查询\nconst tiers = [\n    { query: keywords + ' stars:>50000', pages: 1, label: '巨星' },\n    { query: keywords + ' stars:10000..50000', pages: 2, label: '头部' },\n    { query: keywords + ' stars:5000..10000', pages: 2, label: '腰部' }\n];\n\nlet allItems = [];\n\nfor (const tier of tiers) {\n    for (let page = 1; page <= tier.pages; page++) {\n        const url = 'https://api.github.com/search/repositories?q=' + encodeURIComponent(tier.query) + '&sort=stars&order=desc&per_page=' + perPage + '&page=' + page;\n        try {\n            const resp = await this.helpers.httpRequest({\n                method: 'GET', url: url,\n                headers: { 'Authorization': 'Bearer ' + GITHUB_TOKEN, 'Accept': 'application/vnd.github.v3+json' },\n                timeout: 30000\n            });\n            const items = resp.items || [];\n            allItems = allItems.concat(items);\n            console.log(tier.label + ' 第' + page + '页: ' + items.length + '条');\n            if (items.length < perPage) break;\n        } catch (e) {\n            console.log('GitHub API ' + tier.label + ' 第' + page + '页失败: ' + e.message);\n            break;\n        }\n    }\n}\n\nconsole.log('总计: ' + allItems.length + '条');\nreturn [{ json: { data: { items: allItems, total_count: allItems.length }, statusCode: 200 } }];"},"id":"github_api","name":"GitHub Search API","position":[0,304],"type":"n8n-nodes-base.code","typeVersion":2},{"parameters":{"jsCode":"const resp = $input.first().json;\nconst config = $('初始化配置').first().json;\n\n// 直接透传原始数据，分类逻辑移到经典去重节点\nreturn [{ json: {\n    data: resp.data || {},\n    statusCode: resp.statusCode || 200,\n    date: config.date,\n    feishuWebhook: config.feishuWebhook,\n    bitableApp: config.bitableApp,\n    bitableTable: config.bitableTable,\n    startTime: config.startTime\n} }];"},"id":"filter","name":"数据清洗与分类","position":[240,304],"type":"n8n-nodes-base.code","typeVersion":2},{"parameters":{"jsCode":"const data = $input.first().json;\nconst items = data.items || [];\n\nif (items.length === 0) {\n    return [{ json: { ...data, translationOk: true, translatedCount: 0, totalToTranslate: 0 } }];\n}\n\nconst descs = items.map(i => (i.description || '').substring(0, 150)).filter(d => d.length > 10 && /[a-zA-Z]/.test(d));\n\nif (descs.length === 0) {\n    return [{ json: { ...data, translationOk: true, translatedCount: 0, totalToTranslate: 0 } }];\n}\n\nconst translatedMap = {};\nconst batchSize = 10;\n\nfor (let i = 0; i < descs.length; i += batchSize) {\n    const batch = descs.slice(i, i + batchSize);\n    const prompt = '将以下' + batch.length + '个项目描述翻译成中文。简短，每条一行。\\n' + batch.map((d, idx) => (idx+1) + '. ' + d).join('\\n');\n\n    try {\n        const resp = await this.helpers.httpRequest({\n            method: 'POST', url: ('http://' + $env.N8N_01_OLLAMA_HOST + ':' + $env.N8N_01_OLLAMA_PORT + '/v1/chat/completions'),\n            headers: { 'Content-Type': 'application/json' },\n            body: { model: 'qwen2.5:3b', messages: [{ role: 'system', content: '你是项目描述翻译助手。' }, { role: 'user', content: prompt }], temperature: 0.1, max_tokens: 1500, stream: false },\n            timeout: 120000\n        });\n        const content = resp.choices?.[0]?.message?.content || '';\n        const lines = content.split('\\n').map(l => l.replace(/^\\d+[\\.\\s]+/, '').trim()).filter(l => l.length > 0);\n        const matchCount = Math.min(batch.length, lines.length);\n        for (let j = 0; j < matchCount; j++) {\n            if (lines[j]) translatedMap[batch[j]] = lines[j];\n        }\n    } catch (e) {\n        console.log('翻译失败: ' + e.message);\n    }\n}\n\nitems.forEach(item => {\n    const desc = (item.description || '').substring(0, 150);\n    if (translatedMap[desc]) {\n        item.descriptionCn = translatedMap[desc];\n    }\n});\n\nreturn [{ json: { ...data, translationOk: true, translatedCount: Object.keys(translatedMap).length, totalToTranslate: descs.length } }]"},"id":"59574594-1310-4aba-bf8d-d34eb6f8bff9","name":"同步翻译(通知用)","position":[368,304],"type":"n8n-nodes-base.code","typeVersion":2},{"parameters":{"jsCode":"const data = $input.first().json;\nconst items = data.items || [];\n\nif (items.length === 0) {\n    return [{ json: { ...data, writeCount: 0, tokenOk: true } }];\n}\n\nconst APP_ID = $env.N8N_01_FEISHU_APP_ID || '';\nconst APP_SECRET = $env.N8N_01_FEISHU_APP_SECRET || '';\nconst TABLE_ID = data.bitableTable;\n\nlet token = '';\ntry {\n    const tokenResp = await this.helpers.httpRequest({\n        method: 'POST', url: 'https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal',\n        headers: { 'Content-Type': 'application/json' },\n        body: { app_id: APP_ID, app_secret: APP_SECRET }, timeout: 10000\n    });\n    token = tokenResp.tenant_access_token;\n} catch (e) {\n    return [{ json: { ...data, error: 'Token获取失败: ' + e.message, writeCount: 0, tokenOk: false } }];\n}\nif (!token) return [{ json: { ...data, error: 'Token为空', writeCount: 0, tokenOk: false } }];\n\nconst todayStart = new Date(data.date).getTime();\nconst records = items.map(item => ({\n    fields: {\n        '项目名': item.name, 'Stars': item.stars, '描述': item.description,\n        '中文描述': item.descriptionCn || '', '链接': { text: item.name, link: item.url },\n        '语言': item.language, '拉取日期': todayStart\n    }\n}));\n\nlet writeResult = null;\ntry {\n    writeResult = await this.helpers.httpRequest({\n        method: 'POST',\n        url: 'https://open.feishu.cn/open-apis/bitable/v1/apps/' + data.bitableApp + '/tables/' + TABLE_ID + '/records/batch_create',\n        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token },\n        body: { records }, timeout: 60000\n    });\n} catch (e) {\n    return [{ json: { ...data, error: '写入失败: ' + e.message, writeCount: 0, tokenOk: true } }];\n}\n\nconst writeCount = writeResult?.data?.records?.length || 0;\nreturn [{ json: { ...data, bitableResult: writeResult, writeCount, tokenOk: true } }];"},"id":"write_bitable","name":"写入飞书多维表格","position":[480,304],"type":"n8n-nodes-base.code","typeVersion":2},{"parameters":{"jsCode":"const TABLE_URL = 'https://my.feishu.cn/base/QDoKbS80RaQa0nsMfxcchXQbnid?table=tbldsiHgdoDx92xo';\n\nconst data = $input.first().json;\nconst items = data.items || [];\nconst date = data.date;\nconst feishuWebhook = data.feishuWebhook;\n\nconst startTime = data.startTime || Date.now();\nconst elapsed = Math.round((Date.now() - startTime) / 1000);\nconst elapsedStr = elapsed >= 60 ? Math.floor(elapsed/60) + '分' + (elapsed%60) + '秒' : elapsed + '秒';\n\nconst transOk = data.translationOk !== false;\nconst transCount = data.translatedCount || 0;\nconst transTotal = data.totalToTranslate || 0;\nconst writeOk = data.tokenOk !== false;\nconst writeCount = data.writeCount || 0;\nconst dedupSkipped = data.dedupSkipped || 0;\n\nlet md = '📊 **经典项目概览**\\n';\nmd += '· 新发现: **' + items.length + '** 个 · 写入: ' + (writeOk ? '✅ ' + writeCount : '❌ 失败') + '\\n';\nmd += '· 翻译: ' + (transOk ? '✅ ' + transCount + '/' + transTotal : '❌') + ' · 跳过重复: ' + dedupSkipped + '\\n';\nmd += '· 耗时: ' + elapsedStr + '\\n\\n';\n\nif (items.length > 0) {\n    const tier1 = items.filter(i => i.stars >= 50000);\n    const tier2 = items.filter(i => i.stars >= 20000 && i.stars < 50000);\n    const tier3 = items.filter(i => i.stars < 20000);\n\n    if (tier1.length > 0) {\n        md += '**👑 超级巨星** (' + tier1.length + '个)\\n';\n        tier1.forEach((item, i) => {\n            const desc = item.descriptionCn || item.description || '';\n            md += (i+1) + '. [' + item.name + '](' + item.url + ') ⭐' + (item.stars/1000).toFixed(0) + 'k\\n';\n            if (desc) md += '   ' + desc.substring(0, 60) + '\\n';\n        });\n        md += '\\n';\n    }\n    if (tier2.length > 0) {\n        md += '**🌟 顶级项目** (' + tier2.length + '个)\\n';\n        tier2.forEach((item, i) => {\n            const desc = item.descriptionCn || item.description || '';\n            md += (i+1) + '. [' + item.name + '](' + item.url + ') ⭐' + (item.stars/1000).toFixed(0) + 'k\\n';\n            if (desc) md += '   ' + desc.substring(0, 60) + '\\n';\n        });\n        md += '\\n';\n    }\n    if (tier3.length > 0) {\n        md += '**⭐ 热门项目** (' + tier3.length + '个)\\n';\n        tier3.forEach((item, i) => {\n            const desc = item.descriptionCn || item.description || '';\n            md += (i+1) + '. [' + item.name + '](' + item.url + ') ⭐' + item.stars + '\\n';\n            if (desc) md += '   ' + desc.substring(0, 60) + '\\n';\n        });\n    }\n} else {\n    md += '暂无新发现的项目';\n}\n\nmd += '\\n\\n[📊 查看经典数据表](' + TABLE_URL + ')';\n\nconst payload = {\n    msg_type: 'interactive',\n    card: {\n        schema: '2.0',\n        config: { wide_screen_mode: true },\n        header: {\n            title: { tag: 'plain_text', content: '📊 经典 AI 项目 ' + date },\n            template: 'blue'\n        },\n        body: { elements: [{ tag: 'markdown', content: md }] }\n    }\n};\n\ntry {\n    await this.helpers.httpRequest({ method: 'POST', url: feishuWebhook, headers: { 'Content-Type': 'application/json' }, body: payload, timeout: 10000 });\n\n// ntfy 推送\ntry {\n    const ntfyUrl = $env.NTFY_URL + '/' + $env.NTFY_TOPIC;\n    const ntfyUser = $env.NTFY_USER;\n    const ntfyPass = $env.NTFY_PASS;\n    const ntfyResp = await this.helpers.httpRequest({\n        method: 'POST', url: ntfyUrl,\n        headers: {\n            'Title': 'GitHub Trending Classic ' + date,\n            'Priority': 'default',\n            'Tags': 'github',\n            'Markdown': 'yes',\n            'Authorization': 'Basic ' + Buffer.from(ntfyUser + ':' + ntfyPass).toString('base64')\n        },\n        body: md, timeout: 10000\n    });\n    console.log('ntfy OK: ' + (ntfyResp.id || 'sent'));\n} catch(e) {\n    console.log('ntfy FAIL: ' + e.message);\n}\n    return [{ json: { message: '经典通知已发送', count: items.length, date, elapsed: elapsedStr, ...data } }];\n} catch (e) {\n    return [{ json: { ...data, error: '通知发送失败: ' + e.message } }];\n}"},"id":"notify_classic","name":"发送飞书通知(经典)","position":[720,304],"type":"n8n-nodes-base.code","typeVersion":2,"disabled":false},{"parameters":{"jsCode":"const data = $input.first().json;\nconst items = data.items || [];\n\nif (items.length === 0) {\n    return [{ json: { ...data, translationOk: true, translatedCount: 0, totalToTranslate: 0 } }];\n}\n\nconst descs = items.map(i => (i.description || '').substring(0, 150)).filter(d => d.length > 10 && /[a-zA-Z]/.test(d));\n\nif (descs.length === 0) {\n    return [{ json: { ...data, translationOk: true, translatedCount: 0, totalToTranslate: 0 } }];\n}\n\nconst translatedMap = {};\nconst batchSize = 5;\n\nfor (let i = 0; i < descs.length; i += batchSize) {\n    const batch = descs.slice(i, i + batchSize);\n    const prompt = '将以下' + batch.length + '个项目描述翻译成中文。简短，每条一行。\\n' + batch.map((d, idx) => (idx+1) + '. ' + d).join('\\n');\n\n    try {\n        const resp = await this.helpers.httpRequest({\n            method: 'POST', url: ('http://' + $env.N8N_01_OLLAMA_HOST + ':' + $env.N8N_01_OLLAMA_PORT + '/v1/chat/completions'),\n            headers: { 'Content-Type': 'application/json' },\n            body: { model: 'qwen2.5:3b', messages: [{ role: 'system', content: '你是项目描述翻译助手。' }, { role: 'user', content: prompt }], temperature: 0.1, max_tokens: 1500, stream: false },\n            timeout: 120000\n        });\n        const content = resp.choices?.[0]?.message?.content || '';\n        const lines = content.split('\\n').map(l => l.replace(/^\\d+[\\.\\s]+/, '').trim()).filter(l => l.length > 0);\n        const matchCount = Math.min(batch.length, lines.length);\n        for (let j = 0; j < matchCount; j++) {\n            if (lines[j]) translatedMap[batch[j]] = lines[j];\n        }\n    } catch (e) {\n        console.log('翻译失败: ' + e.message);\n    }\n}\n\nitems.forEach(item => {\n    const desc = (item.description || '').substring(0, 150);\n    if (translatedMap[desc]) {\n        item.descriptionCn = translatedMap[desc];\n    }\n});\n\nreturn [{ json: { ...data, translationOk: true, translatedCount: Object.keys(translatedMap).length, totalToTranslate: descs.length } }]"},"id":"trending_sync_translate","name":"同步翻译(新锐)","position":[368,560],"type":"n8n-nodes-base.code","typeVersion":2},{"parameters":{"jsCode":"const data = $input.first().json;\nconst items = data.items || [];\n\nif (items.length === 0) {\n    return [{ json: { ...data, writeCount: 0, tokenOk: true } }];\n}\n\nconst APP_ID = $env.N8N_01_FEISHU_APP_ID || '';\nconst APP_SECRET = $env.N8N_01_FEISHU_APP_SECRET || '';\nconst TABLE_ID = $env.N8N_01_FEISHU_TABLE_TRENDING || '';\n\nlet token = '';\ntry {\n    const tokenResp = await this.helpers.httpRequest({\n        method: 'POST', url: 'https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal',\n        headers: { 'Content-Type': 'application/json' },\n        body: { app_id: APP_ID, app_secret: APP_SECRET }, timeout: 10000\n    });\n    token = tokenResp.tenant_access_token;\n} catch (e) {\n    return [{ json: { ...data, error: 'Token获取失败: ' + e.message, writeCount: 0, tokenOk: false } }];\n}\nif (!token) return [{ json: { ...data, error: 'Token为空', writeCount: 0, tokenOk: false } }];\n\nconst todayStart = new Date(data.date).getTime();\nconst records = items.map(item => ({\n    fields: {\n        '项目名': item.name, 'Stars': item.stars, '描述': item.description,\n        '中文描述': item.descriptionCn || '', '链接': { text: item.name, link: item.url },\n        '语言': item.language, '拉取日期': todayStart\n    }\n}));\n\nlet writeResult = null;\ntry {\n    writeResult = await this.helpers.httpRequest({\n        method: 'POST',\n        url: 'https://open.feishu.cn/open-apis/bitable/v1/apps/' + data.bitableApp + '/tables/' + TABLE_ID + '/records/batch_create',\n        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token },\n        body: { records }, timeout: 60000\n    });\n} catch (e) {\n    return [{ json: { ...data, error: '写入失败: ' + e.message, writeCount: 0, tokenOk: true } }];\n}\n\nconst writeCount = writeResult?.data?.records?.length || 0;\nreturn [{ json: { ...data, bitableResult: writeResult, writeCount, tokenOk: true } }];"},"id":"write_trending_bitable","name":"写入新锐表","position":[480,560],"type":"n8n-nodes-base.code","typeVersion":2},{"parameters":{"jsCode":"const TABLE_URL = 'https://my.feishu.cn/base/QDoKbS80RaQa0nsMfxcchXQbnid?table=tbl3R17M2jNsUDgY';\n\nconst data = $input.first().json;\nconst items = data.items || [];\nconst date = data.date;\nconst feishuWebhook = data.feishuWebhook;\n\nconst startTime = data.startTime || Date.now();\nconst elapsed = Math.round((Date.now() - startTime) / 1000);\nconst elapsedStr = elapsed >= 60 ? Math.floor(elapsed/60) + '分' + (elapsed%60) + '秒' : elapsed + '秒';\n\nconst transOk = data.translationOk !== false;\nconst transCount = data.translatedCount || 0;\nconst transTotal = data.totalToTranslate || 0;\nconst writeOk = data.tokenOk !== false;\nconst writeCount = data.writeCount || 0;\nconst dedupSkipped = data.dedupSkipped || 0;\n\nlet md = '📊 **本周新锐概览**\\n';\nmd += '· 新发现: **' + items.length + '** 个 · 写入: ' + (writeOk ? '✅ ' + writeCount : '❌ 失败') + '\\n';\nmd += '· 翻译: ' + (transOk ? '✅ ' + transCount + '/' + transTotal : '❌') + ' · 跳过重复: ' + dedupSkipped + '\\n';\nmd += '· 耗时: ' + elapsedStr + '\\n\\n';\n\nif (items.length > 0) {\n    md += '**🚀 新锐项目**\\n';\n    items.forEach((item, i) => {\n        const desc = item.descriptionCn || item.description || '';\n        md += (i+1) + '. [' + item.name + '](' + item.url + ') ⭐' + item.stars + '\\n';\n        if (desc) md += '   ' + desc.substring(0, 60) + '\\n';\n    });\n} else {\n    md += '暂无新发现的项目';\n}\n\nmd += '\\n\\n[📊 查看新锐数据表](' + TABLE_URL + ')';\n\nconst payload = {\n    msg_type: 'interactive',\n    card: {\n        schema: '2.0',\n        config: { wide_screen_mode: true },\n        header: {\n            title: { tag: 'plain_text', content: '🚀 新锐 AI 项目 ' + date },\n            template: 'green'\n        },\n        body: { elements: [{ tag: 'markdown', content: md }] }\n    }\n};\n\ntry {\n    await this.helpers.httpRequest({ method: 'POST', url: feishuWebhook, headers: { 'Content-Type': 'application/json' }, body: payload, timeout: 10000 });\n\n// ntfy 推送\ntry {\n    const ntfyUrl = $env.NTFY_URL + '/' + $env.NTFY_TOPIC;\n    const ntfyUser = $env.NTFY_USER;\n    const ntfyPass = $env.NTFY_PASS;\n    const ntfyResp = await this.helpers.httpRequest({\n        method: 'POST', url: ntfyUrl,\n        headers: {\n            'Title': 'GitHub Trending New ' + date,\n            'Priority': 'default',\n            'Tags': 'rocket',\n            'Markdown': 'yes',\n            'Authorization': 'Basic ' + Buffer.from(ntfyUser + ':' + ntfyPass).toString('base64')\n        },\n        body: md, timeout: 10000\n    });\n    console.log('ntfy OK: ' + (ntfyResp.id || 'sent'));\n} catch(e) {\n    console.log('ntfy FAIL: ' + e.message);\n}\n    return [{ json: { message: '新锐通知已发送', count: items.length, date, elapsed: elapsedStr } }];\n} catch (e) {\n    return [{ json: { ...data, error: '通知发送失败: ' + e.message } }];\n}"},"id":"send_trending_feishu","name":"发送飞书通知(新锐)","position":[720,560],"type":"n8n-nodes-base.code","typeVersion":2},{"id":"classic_dedup","name":"经典去重","type":"n8n-nodes-base.code","typeVersion":2,"position":[304,304],"parameters":{"jsCode":"const data = $input.first().json;\nconst body = data.data || {};\nconst rawItems = (body.items || []).map(repo => ({\n    name: repo.full_name,\n    stars: repo.stargazers_count,\n    description: (repo.description || '').substring(0, 200),\n    url: repo.html_url,\n    createdAt: repo.created_at,\n    language: repo.language || 'N/A',\n    topics: (repo.topics || []).join(', ')\n}));\n\nconst config = $('初始化配置').first().json;\nconst date = new Date().toISOString().slice(0, 10);\n\nif (rawItems.length === 0) {\n    return [{ json: { items: [], dedupSkipped: 0, date, feishuWebhook: config.feishuWebhook, bitableApp: config.bitableApp, bitableTable: config.bitableTable } }];\n}\n\nconst APP_ID = $env.N8N_01_FEISHU_APP_ID || '';\nconst APP_SECRET = $env.N8N_01_FEISHU_APP_SECRET || '';\nconst TABLE_ID = config.bitableTable;\n\nlet token = '';\ntry {\n    const tokenResp = await this.helpers.httpRequest({\n        method: 'POST', url: 'https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal',\n        headers: { 'Content-Type': 'application/json' },\n        body: { app_id: APP_ID, app_secret: APP_SECRET }, timeout: 10000\n    });\n    token = tokenResp.tenant_access_token;\n} catch (e) {\n    return [{ json: { items: rawItems.slice(0, 10), dedupSkipped: 0, date, feishuWebhook: config.feishuWebhook, bitableApp: config.bitableApp, bitableTable: config.bitableTable } }];\n}\n\nconst existingNames = new Set();\nlet pageToken = '';\ntry {\n    do {\n        let queryUrl = 'https://open.feishu.cn/open-apis/bitable/v1/apps/' + config.bitableApp + '/tables/' + TABLE_ID + '/records?page_size=500';\n        if (pageToken) queryUrl += '&page_token=' + pageToken;\n        const queryResp = await this.helpers.httpRequest({\n            method: 'GET', url: queryUrl,\n            headers: { 'Authorization': 'Bearer ' + token }, timeout: 30000\n        });\n        (queryResp?.data?.items || []).forEach(rec => {\n            const name = rec.fields?.['项目名'];\n            if (name) existingNames.add(name);\n        });\n        pageToken = queryResp?.data?.has_more ? queryResp.data.page_token : '';\n    } while (pageToken);\n} catch (e) {\n    console.log('去重查询失败: ' + e.message);\n}\n\nconst newItems = rawItems.filter(item => !existingNames.has(item.name)).slice(0, 10);\nconst dedupSkipped = rawItems.length - newItems.length;\n\nreturn [{ json: { items: newItems, dedupSkipped, date, feishuWebhook: config.feishuWebhook, bitableApp: config.bitableApp, bitableTable: config.bitableTable, startTime: config.startTime } }];"}},{"id":"trending_dedup","name":"新锐去重","type":"n8n-nodes-base.code","typeVersion":2,"position":[304,560],"parameters":{"jsCode":"const data = $input.first().json;\nconst items = data.items || [];\n\nif (items.length === 0) {\n    return [{ json: { ...data, items: [], dedupSkipped: 0 } }];\n}\n\nconst APP_ID = $env.N8N_01_FEISHU_APP_ID || '';\nconst APP_SECRET = $env.N8N_01_FEISHU_APP_SECRET || '';\nconst TABLE_ID = $env.N8N_01_FEISHU_TABLE_TRENDING || '';\n\nlet token = '';\ntry {\n    const tokenResp = await this.helpers.httpRequest({\n        method: 'POST', url: 'https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal',\n        headers: { 'Content-Type': 'application/json' },\n        body: { app_id: APP_ID, app_secret: APP_SECRET }, timeout: 10000\n    });\n    token = tokenResp.tenant_access_token;\n} catch (e) {\n    return [{ json: { ...data, items: items.slice(0, 5), dedupSkipped: 0 } }];\n}\n\nconst existingNames = new Set();\nlet pageToken = '';\ntry {\n    do {\n        let queryUrl = 'https://open.feishu.cn/open-apis/bitable/v1/apps/' + data.bitableApp + '/tables/' + TABLE_ID + '/records?page_size=500';\n        if (pageToken) queryUrl += '&page_token=' + pageToken;\n        const queryResp = await this.helpers.httpRequest({\n            method: 'GET', url: queryUrl,\n            headers: { 'Authorization': 'Bearer ' + token }, timeout: 30000\n        });\n        (queryResp?.data?.items || []).forEach(rec => {\n            const name = rec.fields?.['项目名'];\n            if (name) existingNames.add(name);\n        });\n        pageToken = queryResp?.data?.has_more ? queryResp.data.page_token : '';\n    } while (pageToken);\n} catch (e) {\n    console.log('去重查询失败: ' + e.message);\n}\n\nconst newItems = items.filter(item => !existingNames.has(item.name)).slice(0, 5);\nconst dedupSkipped = items.length - newItems.length;\n\nreturn [{ json: { ...data, items: newItems, dedupSkipped } }];"}},{"id":"github_trending_api","name":"GitHub Trending搜索","type":"n8n-nodes-base.httpRequest","typeVersion":4.1,"position":[0,560],"parameters":{"url":"https://api.github.com/search/repositories","sendQuery":true,"queryParameters":{"parameters":[{"name":"q","value":"created:>2026-07-07 stars:>100 stars:<10000"},{"name":"sort","value":"stars"},{"name":"order","value":"desc"},{"name":"per_page","value":"100"}]},"options":{"response":{"response":{"fullResponse":true,"neverError":true}},"timeout":30000},"sendHeaders":true,"headerParameters":{"parameters":[{"name":"Authorization","value":"=Bearer {{ $('初始化配置').first().json.githubToken }}"}]}}},{"id":"trending_data_clean","name":"新锐数据清洗","type":"n8n-nodes-base.code","typeVersion":2,"position":[240,560],"parameters":{"jsCode":"const resp = $input.first().json;\nconst status = resp.statusCode || 0;\nconst body = resp.data || resp.body || {};\nconst config = $('初始化配置').first().json;\n\nif (status !== 200 || !body.items) {\n    return [{ json: { items: [], totalFound: 0, date: config.date, feishuWebhook: config.feishuWebhook, bitableApp: config.bitableApp } }];\n}\n\nconst items = body.items.map(repo => ({\n    name: repo.full_name,\n    stars: repo.stargazers_count,\n    description: (repo.description || '').substring(0, 200),\n    url: repo.html_url,\n    createdAt: repo.created_at,\n    language: repo.language || 'N/A',\n    topics: (repo.topics || []).join(', ')\n}));\n\n// 去重（同一次运行内）\nconst uniqueMap = new Map();\nitems.forEach(item => { if (!uniqueMap.has(item.name)) uniqueMap.set(item.name, item); });\nconst uniqueItems = Array.from(uniqueMap.values());\n\nreturn [{ json: { items: uniqueItems, totalFound: body.total_count, date: config.date, feishuWebhook: config.feishuWebhook, bitableApp: config.bitableApp } }];"}}],"connections":{"GitHub Trending Webhook":{"main":[[{"index":0,"node":"初始化配置","type":"main"}]]},"每日9点触发":{"main":[[{"index":0,"node":"初始化配置","type":"main"}]]},"手动触发":{"main":[[{"index":0,"node":"初始化配置","type":"main"}]]},"初始化配置":{"main":[[{"node":"GitHub Search API","type":"main","index":0},{"node":"GitHub Trending搜索","type":"main","index":0}]]},"GitHub Search API":{"main":[[{"index":0,"node":"数据清洗与分类","type":"main"}]]},"数据清洗与分类":{"main":[[{"node":"经典去重","type":"main","index":0}]]},"同步翻译(通知用)":{"main":[[{"index":0,"node":"写入飞书多维表格","type":"main"}]]},"写入飞书多维表格":{"main":[[{"index":0,"node":"发送飞书通知(经典)","type":"main"}]]},"发送飞书通知(经典)":{"main":[[]]},"同步翻译(新锐)":{"main":[[{"index":0,"node":"写入新锐表","type":"main"}]]},"写入新锐表":{"main":[[{"index":0,"node":"发送飞书通知(新锐)","type":"main"}]]},"经典去重":{"main":[[{"node":"同步翻译(通知用)","type":"main","index":0}]]},"新锐去重":{"main":[[{"node":"同步翻译(新锐)","type":"main","index":0}]]},"GitHub Trending搜索":{"main":[[{"node":"新锐数据清洗","type":"main","index":0}]]},"新锐数据清洗":{"main":[[{"node":"新锐去重","type":"main","index":0}]]}},"settings":{"executionOrder":"v1","callerPolicy":"workflowsFromSameOwner","availableInMCP":false},"staticData":{"node:每日9点触发":{"recurrenceRules":[]}},"meta":{"instanceId":"YOUR_N8N_INSTANCE_ID"},"pinData":{},"versionId":"e035dcd0-7adb-49a7-bdc1-9a44e3513b79","activeVersionId":"e035dcd0-7adb-49a7-bdc1-9a44e3513b79","versionCounter":193,"triggerCount":2,"tags":[],"shared":[{"updatedAt":"2026-06-15T04:51:53.275Z","createdAt":"2026-06-15T04:51:53.275Z","role":"workflow:owner","workflowId":"cD9h2OAuFYLkJzCb","projectId":"94SKIzKyQvxLVhiN","project":{"updatedAt":"2026-03-23T03:38:03.147Z","createdAt":"2026-03-22T00:50:45.910Z","id":"94SKIzKyQvxLVhiN","name":"leon wang <z7ping@outlook.com>","type":"personal","icon":null,"description":null}}]}]
+[
+  {
+    "updatedAt": "2026-07-31T03:09:25.915Z",
+    "createdAt": "2026-06-15T04:51:53.255Z",
+    "id": "cD9h2OAuFYLkJzCb",
+    "name": "GitHub Trending AI 每日追踪 v1.5.1",
+    "description": null,
+    "active": true,
+    "isArchived": false,
+    "nodes": [
+      {
+        "parameters": {
+          "httpMethod": "POST",
+          "path": "github-trending-trigger",
+          "responseMode": "lastNode",
+          "options": {}
+        },
+        "id": "webhook",
+        "name": "GitHub Trending Webhook",
+        "position": [
+          -464,
+          608
+        ],
+        "type": "n8n-nodes-base.webhook",
+        "typeVersion": 2.1,
+        "webhookId": "github-trending-test",
+        "disabled": true
+      },
+      {
+        "parameters": {
+          "rule": {
+            "interval": [
+              {
+                "field": "cronExpression",
+                "expression": "0 9 * * *"
+              }
+            ]
+          }
+        },
+        "id": "schedule",
+        "name": "每日9点触发",
+        "position": [
+          -464,
+          208
+        ],
+        "type": "n8n-nodes-base.scheduleTrigger",
+        "typeVersion": 1.3
+      },
+      {
+        "parameters": {},
+        "id": "manual",
+        "name": "手动触发",
+        "position": [
+          -464,
+          400
+        ],
+        "type": "n8n-nodes-base.manualTrigger",
+        "typeVersion": 1
+      },
+      {
+        "parameters": {
+          "jsCode": "function env(name, fallback = '') {\n  const value = $env[name];\n  return typeof value === 'string' ? value.trim() : fallback;\n}\nfunction beijingDate(date = new Date()) {\n  return new Intl.DateTimeFormat('en-CA', {\n    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',\n  }).format(date);\n}\n\nconst input = $input.first()?.json || {};\nif (input.headers) {\n  const expected = env('N8N_01_WEBHOOK_TOKEN');\n  const received = input.headers['x-workflow-token'] || input.headers['X-Workflow-Token'] || '';\n  if (!expected || received !== expected) throw new Error('Webhook 鉴权失败');\n}\nconst config = {\n  date: beijingDate(),\n  feishuWebhook: env('N8N_01_FEISHU_WEBHOOK'),\n  bitableApp: env('N8N_01_FEISHU_BITABLE_ID'),\n  classicTable: env('N8N_01_FEISHU_TABLE_CLASSIC'),\n  trendingTable: env('N8N_01_FEISHU_TABLE_TRENDING'),\n  githubToken: env('N8N_01_GITHUB_TOKEN'),\n  ollamaBaseUrl: env('N8N_01_OLLAMA_HOST').replace(/^https?:\\/\\//, '').replace(/\\/$/, ''),\n  ollamaPort: env('N8N_01_OLLAMA_PORT', '11434'),\n  startTime: Date.now(),\n  executionId: String($execution.id),\n};\nconst required = ['feishuWebhook', 'bitableApp', 'classicTable', 'trendingTable', 'githubToken'];\nconst secretMissing = ['N8N_01_FEISHU_APP_ID', 'N8N_01_FEISHU_APP_SECRET'].filter((key) => !env(key));\nconst missing = required.filter((key) => !config[key]);\nif (missing.length || secretMissing.length) throw new Error(`缺少必要配置: ${[...missing, ...secretMissing].join(', ')}`);\n\nconst state = $getWorkflowStaticData('global');\nconst now = Date.now();\nif (state.runLock && Number(state.runLock.expiresAt) > now && state.runLock.executionId !== config.executionId) {\n  throw new Error(`工作流已有执行 ${state.runLock.executionId}，拒绝并发运行`);\n}\nstate.runLock = { executionId: config.executionId, expiresAt: now + 12 * 60 * 1000 };\nreturn [{ json: config }];"
+        },
+        "id": "config",
+        "name": "初始化配置",
+        "position": [
+          -240,
+          304
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "parameters": {
+          "jsCode": "const context = $input.first().json;\nif (!context.indexOk) return [{ json: { data: { items: [], total_count: 0 }, sourceOk: false, sourcePartial: false, sourceErrors: [context.indexError || '项目索引不可用'], searchStats: [], scannedCount: 0, preDedupSkipped: 0 } }];\nconst target = 5;\nconst tiers = [\n  { query: 'llm OR ai OR agent OR mcp OR claude OR agentic stars:>50000 fork:false archived:false', maxPages: 10, budget: 1, label: '巨星' },\n  { query: 'llm OR ai OR agent OR mcp OR claude OR agentic stars:10001..50000 fork:false archived:false', maxPages: 10, budget: 2, label: '头部' },\n  { query: 'llm OR ai OR agent OR mcp OR claude OR agentic stars:5000..10000 fork:false archived:false', maxPages: 10, budget: 2, label: '腰部' },\n  { query: 'llm OR ai OR agent OR mcp OR claude OR agentic stars:2000..4999 fork:false archived:false', maxPages: 10, budget: 3, label: '成长' },\n  { query: 'llm OR ai OR agent OR mcp OR claude OR agentic stars:500..1999 fork:false archived:false', maxPages: 10, budget: 2, label: '潜力' },\n];\nconst headers = { Accept: 'application/vnd.github+json', 'User-Agent': 'n8n-github-trending', Authorization: `Bearer ${context.githubToken}` };\nconst sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));\nconst retryDelay = (error, attempt) => {\n  const responseHeaders = error.response?.headers || error.headers || {};\n  const header = (name) => responseHeaders[name] ?? responseHeaders[name.toLowerCase()] ?? responseHeaders[name.toUpperCase()];\n  const retryAfter = Number(header('retry-after') || 0);\n  if (retryAfter > 0) return Math.min(15000, retryAfter * 1000);\n  const remaining = Number(header('x-ratelimit-remaining'));\n  const resetAt = Number(header('x-ratelimit-reset'));\n  if (remaining === 0 && resetAt > 0) return Math.min(15000, Math.max(1000, resetAt * 1000 - Date.now() + 1000));\n  return Math.min(15000, 3000 * attempt);\n};\nconst relevant = (repo) => /\\b(ai|llm|mcp|agent|agentic|gpt|ollama|rag|claude|artificial intelligence|machine learning|deep learning)\\b/i.test(\n  [repo.name, repo.full_name, repo.description, ...(repo.topics || [])].filter(Boolean).join(' '),\n);\nconst existingIds = new Set((context.existingRepoIds || []).map(String));\nconst existingNames = new Set((context.existingNames || []).map((name) => String(name).toLowerCase()));\nconst selected = new Map();\nconst errors = [];\nconst searchStats = [];\nconst state = $getWorkflowStaticData('global');\nstate.searchCursor01Classic = state.searchCursor01Classic || {};\nlet scannedCount = 0;\nlet preDedupSkipped = 0;\nouter: for (const tier of tiers) {\n  const startPage = Math.min(tier.maxPages, Math.max(1, Number(state.searchCursor01Classic[tier.label] || 1)));\n  let fetchedPages = 0;\n  let lastPage = startPage;\n  for (let offset = 0; offset < tier.budget; offset++) {\n    const page = ((startPage - 1 + offset) % tier.maxPages) + 1;\n    lastPage = page;\n    const url = `https://api.github.com/search/repositories?q=${encodeURIComponent(tier.query)}&sort=stars&order=desc&per_page=100&page=${page}`;\n    let response = null;\n    for (let attempt = 1; attempt <= 2; attempt++) {\n      try {\n        response = await this.helpers.httpRequest({ method: 'GET', url, headers, timeout: 15000 });\n        break;\n      } catch (error) {\n        const status = Number(error.statusCode || error.response?.status || 0);\n        const retryable = status === 403 || status === 429 || status >= 500 || status === 0;\n        if (!retryable || attempt === 2) { errors.push(`${tier.label}第${page}页: HTTP ${status || '?'} ${error.message}`); break; }\n        await sleep(retryDelay(error, attempt));\n      }\n    }\n    if (!response) break;\n    fetchedPages++;\n    const items = Array.isArray(response.items) ? response.items : [];\n    scannedCount += items.length;\n    if (response.incomplete_results) errors.push(`${tier.label}第${page}页: GitHub 返回不完整结果`);\n    for (const repo of items) {\n      if (!repo?.id || !repo.full_name || !relevant(repo)) continue;\n      const id = String(repo.id);\n      const name = repo.full_name.toLowerCase();\n      if (existingIds.has(id) || existingNames.has(name) || selected.has(id)) { preDedupSkipped++; continue; }\n      selected.set(id, repo);\n      if (selected.size >= target) break;\n    }\n    if (selected.size >= target) { state.searchCursor01Classic[tier.label] = page % tier.maxPages + 1; break outer; }\n    if (items.length < 100) { lastPage = 0; break; }\n    await sleep(350);\n  }\n  state.searchCursor01Classic[tier.label] = lastPage ? lastPage % tier.maxPages + 1 : 1;\n  searchStats.push({ label: tier.label, startPage, fetchedPages, selected: selected.size });\n}\nconst items = [...selected.values()];\nreturn [{ json: {\n  data: { items, total_count: items.length },\n  sourceOk: errors.length === 0 || items.length > 0,\n  sourcePartial: errors.length > 0 && items.length > 0,\n  sourceErrors: errors,\n  searchStats,\n  scannedCount,\n  preDedupSkipped,\n} }];"
+        },
+        "id": "github_api",
+        "name": "GitHub Search API",
+        "position": [
+          0,
+          304
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "parameters": {
+          "jsCode": "const response = $input.first().json;\nconst config = $('初始化配置').first().json;\nreturn [{ json: {\n  ...response,\n  date: config.date,\n  feishuWebhook: config.feishuWebhook,\n  bitableApp: config.bitableApp,\n  tableId: config.classicTable,\n  kind: 'classic',\n  limit: 5,\n  startTime: config.startTime,\n  executionId: config.executionId,\n} }];"
+        },
+        "id": "filter",
+        "name": "数据清洗与分类",
+        "position": [
+          240,
+          304
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "parameters": {
+          "jsCode": "const data = $input.first().json;\n  const items = data.items || [];\n  const config = $('初始化配置').first().json;\n  const descriptions = items.map((item) => (item.description || '').substring(0, 180));\n  const indexes = descriptions.map((text, index) => ({ text, index })).filter(({ text }) => text.length > 10 && /[a-zA-Z]/.test(text));\n  if (!indexes.length) return [{ json: { ...data, translationOk: true, translatedCount: 0, totalToTranslate: 0 } }];\n  if (!config.ollamaBaseUrl) return [{ json: { ...data, translationOk: false, translationError: 'Ollama 未配置，已保留英文原文', translatedCount: 0, totalToTranslate: indexes.length } }];\n\n  const batchSize = Math.min(10, Math.max(1, Number($env.N8N_01_TRANSLATION_BATCH_SIZE || 3) || 3));\n  const batchErrors = [];\n  for (let offset = 0; offset < indexes.length; offset += batchSize) {\n    const batchIndexes = indexes.slice(offset, offset + batchSize);\n    const body = {\n      model: $env.N8N_01_OLLAMA_MODEL || 'qwen2.5:3b',\n      messages: [\n        { role: 'system', content: '你是科技项目翻译助手。只返回 JSON，格式为 {\"translations\":[\"...\"]}，数组长度必须与输入相同。' },\n        { role: 'user', content: JSON.stringify(batchIndexes.map(({ text }) => text)) },\n      ],\n      temperature: 0.1,\n      max_tokens: Math.min(1200, Math.max(400, batchIndexes.length * 180)),\n      stream: false,\n    };\n    let translations = [];\n    let lastError = '';\n    for (let attempt = 1; attempt <= 2; attempt++) {\n      try {\n        const response = await this.helpers.httpRequest({\n          method: 'POST',\n          url: `http://${config.ollamaBaseUrl}:${config.ollamaPort}/v1/chat/completions`,\n          headers: { 'Content-Type': 'application/json' }, body, timeout: 90000,\n        });\n        const content = response.choices?.[0]?.message?.content || '';\n        const parsed = JSON.parse(content.replace(/^```json\\s*|\\s*```$/g, ''));\n        if (!Array.isArray(parsed.translations) || parsed.translations.length !== batchIndexes.length) throw new Error('翻译结果数量不匹配');\n        translations = parsed.translations;\n        break;\n      } catch (error) { lastError = error.message; }\n    }\n    if (!translations.length) {\n      batchErrors.push(`第${Math.floor(offset / batchSize) + 1}批: ${lastError || '结果为空'}`);\n      continue;\n    }\n    translations.forEach((translation, position) => {\n      if (typeof translation === 'string' && translation.trim()) items[batchIndexes[position].index].descriptionCn = translation.trim();\n    });\n  }\n  const translatedCount = items.filter((item) => item.descriptionCn).length;\n  return [{ json: {\n    ...data,\n    items,\n    translationOk: translatedCount === indexes.length,\n    translationError: translatedCount === indexes.length ? '' : `翻译不完整: ${batchErrors.join('；') || '部分结果为空'}`,\n    translatedCount,\n    totalToTranslate: indexes.length,\n  } }];"
+        },
+        "id": "59574594-1310-4aba-bf8d-d34eb6f8bff9",
+        "name": "同步翻译(通知用)",
+        "position": [
+          368,
+          304
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "parameters": {
+          "jsCode": "const data = $input.first().json;\nconst items = data.items || [];\nif (!data.sourceOk || !data.dedupOk) return [{ json: { ...data, writeOk: false, writeCount: 0, writeError: data.dedupError || '上游数据源失败' } }];\nif (!items.length) return [{ json: { ...data, writeOk: true, writeCount: 0 } }];\ntry {\n  const auth = await this.helpers.httpRequest({\n    method: 'POST', url: 'https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal',\n    headers: { 'Content-Type': 'application/json' },\n    body: { app_id: $env.N8N_01_FEISHU_APP_ID || '', app_secret: $env.N8N_01_FEISHU_APP_SECRET || '' }, timeout: 10000,\n  });\n  if (auth.code !== 0 || !auth.tenant_access_token) throw new Error(auth.msg || `code=${auth.code}`);\n  const records = items.map((item) => {\n    const fields = {\n      项目名: item.name, Stars: item.stars, 描述: item.description,\n      中文描述: item.descriptionCn || '', 链接: { text: item.name, link: item.url },\n      语言: item.language, 拉取日期: new Date(`${data.date}T00:00:00+08:00`).getTime(),\n    };\n    if (data.repoIdFieldAvailable && item.repoId) fields['GitHub Repo ID'] = String(item.repoId);\n    if (data.kind === 'trending' && item.createdAt) fields.创建日期 = new Date(item.createdAt).getTime();\n    return { fields };\n  });\n  const response = await this.helpers.httpRequest({\n    method: 'POST',\n    url: `https://open.feishu.cn/open-apis/bitable/v1/apps/${data.bitableApp}/tables/${data.tableId}/records/batch_create`,\n    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${auth.tenant_access_token}` },\n    body: { records }, timeout: 60000,\n  });\n  if (response.code !== 0) throw new Error(response.msg || `code=${response.code}`);\n  const writeCount = response.data?.records?.length || 0;\n  if (writeCount !== records.length) throw new Error(`仅写入 ${writeCount}/${records.length} 条`);\n  return [{ json: { ...data, writeOk: true, writeCount } }];\n} catch (error) {\n  return [{ json: { ...data, writeOk: false, writeCount: 0, writeError: `写入飞书失败: ${error.message}` } }];\n}"
+        },
+        "id": "write_bitable",
+        "name": "写入飞书多维表格",
+        "position": [
+          480,
+          304
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "parameters": {
+          "jsCode": "const data = $input.first().json;\nconst state = $getWorkflowStaticData('global');\nstate.pendingNotifications = state.pendingNotifications || {};\nconst pendingItems = Array.isArray(state.pendingNotifications[data.kind]) ? state.pendingNotifications[data.kind] : [];\nconst currentItems = data.writeOk ? (data.items || []) : [];\nconst itemMap = new Map();\nfor (const item of [...pendingItems, ...currentItems]) if (item?.name) itemMap.set(item.repoId ? `id:${item.repoId}` : `name:${item.name}`, item);\nconst allNotificationItems = [...itemMap.values()];\nconst items = allNotificationItems.slice(0, 20);\nconst remainingItems = allNotificationItems.slice(20);\nconst classic = data.kind === 'classic';\nconst elapsed = Math.round((Date.now() - data.startTime) / 1000);\nconst elapsedText = elapsed >= 60 ? `${Math.floor(elapsed / 60)}分${elapsed % 60}秒` : `${elapsed}秒`;\nconst escapeMd = (value) => String(value || '').replace(/([\\\\*_[\\]()`>])/g, '\\\\$1').replace(/[\\u0000-\\u001f\\u007f]/g, ' ').replace(/\\s+/g, ' ').trim();\nconst safeUrl = (value) => /^https:\\/\\/[^\\s<>\"]+$/i.test(String(value || '').trim()) ? String(value).trim() : '';\nconst warnings = [\n  ...(data.sourceErrors || []), data.dedupError, data.translationError, data.writeError,\n  ...(data.indexWarnings || []), pendingItems.length ? `正在补发 ${pendingItems.length} 个历史项目` : '', data.shortfallReason,\n].filter(Boolean);\nlet markdown = `📊 **${classic ? '经典项目' : '本周新锐'}概览**\\n`;\nmarkdown += `· 目标: **${data.targetCount || 5}** 个 · 扫描: ${data.scannedCount || 0} · 候选: ${data.candidateCount || 0} · 未入库: ${data.eligibleCount || 0}\\n`;\nmarkdown += `· 待通知: **${items.length}** 个 · 本次写入: ${data.writeOk ? `✅ ${data.writeCount}` : '❌ 失败'}\\n`;\nmarkdown += `· 翻译: ${data.translationOk ? '✅' : '⚠️'} ${data.translatedCount || 0}/${data.totalToTranslate || 0}`;\nmarkdown += ` · 跳过重复: ${data.dedupSkipped || 0} · 本轮限额: ${data.limitedCount || 0}\\n`;\nmarkdown += `· 耗时: ${elapsedText}\\n`;\nif (warnings.length) markdown += `\\n**异常信息**\\n${warnings.map((message) => `- ${escapeMd(String(message).substring(0, 180))}`).join('\\n')}\\n`;\nif (items.length) {\n  markdown += `\\n**${classic ? '⭐ 项目列表' : '🚀 新锐项目'}**\\n`;\n  items.forEach((item, index) => {\n    const description = escapeMd(item.descriptionCn || item.description || '').substring(0, 100);\n    const link = safeUrl(item.url);\n    markdown += `${index + 1}. ${link ? `[${escapeMd(item.name)}](${link})` : escapeMd(item.name)} ⭐${Number(item.stars || 0)}\\n`;\n    if (description) markdown += `   ${description}\\n`;\n  });\n} else markdown += `\\n暂无可写入的新项目：${escapeMd(data.emptyReason || '候选池暂无未入库内容')}\\n`;\nmarkdown += `\\n[📊 查看数据表](https://my.feishu.cn/base/${data.bitableApp}?table=${data.tableId})`;\nconst payload = {\n  msg_type: 'interactive', card: {\n    schema: '2.0', config: { wide_screen_mode: true },\n    header: { title: { tag: 'plain_text', content: `${classic ? '📊 经典 AI 项目' : '🚀 新锐 AI 项目'} ${data.date}` }, template: warnings.length || !data.writeOk ? 'orange' : (classic ? 'blue' : 'green') },\n    body: { elements: [{ tag: 'markdown', content: markdown }] },\n  },\n};\nlet feishuOk = false;\nlet feishuError = '';\nfor (let attempt = 1; attempt <= 2; attempt++) {\n  try {\n    const response = await this.helpers.httpRequest({ method: 'POST', url: data.feishuWebhook, headers: { 'Content-Type': 'application/json' }, body: payload, timeout: 10000 });\n    if (response.code !== 0) throw new Error(response.msg || `code=${response.code}`);\n    feishuOk = true; break;\n  } catch (error) { feishuError = error.message; if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 1000)); }\n}\nlet ntfyOk = false;\nlet ntfySkipped = false;\nlet ntfyError = '';\nconst ntfyBase = ($env.NTFY_URL || '').replace(/\\/$/, '');\nconst ntfyTopic = $env.NTFY_TOPIC || '';\nif (!ntfyBase || !ntfyTopic) ntfySkipped = true;\nelse {\n  const headers = { Title: `${classic ? 'GitHub Trending Classic' : 'GitHub Trending New'} ${data.date}`, Priority: feishuOk ? 'default' : 'high', Tags: classic ? 'github' : 'rocket', Markdown: 'yes' };\n  if ($env.NTFY_USER && $env.NTFY_PASS) headers.Authorization = `Basic ${Buffer.from(`${$env.NTFY_USER}:${$env.NTFY_PASS}`).toString('base64')}`;\n  for (let attempt = 1; attempt <= 2; attempt++) {\n    try { await this.helpers.httpRequest({ method: 'POST', url: `${ntfyBase}/${ntfyTopic}`, headers, body: markdown, timeout: 10000 }); ntfyOk = true; break; }\n    catch (error) { ntfyError = error.message; if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 1000)); }\n  }\n}\nif (feishuOk) state.pendingNotifications[data.kind] = remainingItems;\nelse if (allNotificationItems.length) state.pendingNotifications[data.kind] = allNotificationItems.slice(0, 500);\nconst outboxPendingCount = state.pendingNotifications[data.kind]?.length || 0;\nconst branchOk = Boolean(data.sourceOk && data.dedupOk && data.writeOk && feishuOk);\nconst classicBranchOk = classic ? branchOk : Boolean(data.classicResult?.branchOk);\nconst overallOk = classic ? branchOk : classicBranchOk && branchOk;\nif (!classic && state.runLock?.executionId === data.executionId) delete state.runLock;\nconst result = { ...data, items, writtenItems: currentItems, markdown, feishuOk, feishuError, ntfyOk, ntfySkipped, ntfyError, notificationOk: feishuOk, branchOk, outboxPendingCount, overallOk, elapsed: elapsedText };\nif (!classic && !overallOk) {\n  const pendingMustPersist = outboxPendingCount > 0 || Number(data.classicResult?.outboxPendingCount || 0) > 0;\n  if (!pendingMustPersist) throw new Error(`GitHub Trending 业务失败: 经典=${classicBranchOk}; 新锐=${branchOk}`);\n  result.degradedPersisted = true;\n}\nreturn [{ json: result }];"
+        },
+        "id": "notify_classic",
+        "name": "发送飞书通知(经典)",
+        "position": [
+          720,
+          304
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "disabled": false
+      },
+      {
+        "parameters": {
+          "jsCode": "const data = $input.first().json;\n  const items = data.items || [];\n  const config = $('初始化配置').first().json;\n  const descriptions = items.map((item) => (item.description || '').substring(0, 180));\n  const indexes = descriptions.map((text, index) => ({ text, index })).filter(({ text }) => text.length > 10 && /[a-zA-Z]/.test(text));\n  if (!indexes.length) return [{ json: { ...data, translationOk: true, translatedCount: 0, totalToTranslate: 0 } }];\n  if (!config.ollamaBaseUrl) return [{ json: { ...data, translationOk: false, translationError: 'Ollama 未配置，已保留英文原文', translatedCount: 0, totalToTranslate: indexes.length } }];\n\n  const batchSize = Math.min(10, Math.max(1, Number($env.N8N_01_TRANSLATION_BATCH_SIZE || 3) || 3));\n  const batchErrors = [];\n  for (let offset = 0; offset < indexes.length; offset += batchSize) {\n    const batchIndexes = indexes.slice(offset, offset + batchSize);\n    const body = {\n      model: $env.N8N_01_OLLAMA_MODEL || 'qwen2.5:3b',\n      messages: [\n        { role: 'system', content: '你是科技项目翻译助手。只返回 JSON，格式为 {\"translations\":[\"...\"]}，数组长度必须与输入相同。' },\n        { role: 'user', content: JSON.stringify(batchIndexes.map(({ text }) => text)) },\n      ],\n      temperature: 0.1,\n      max_tokens: Math.min(1200, Math.max(400, batchIndexes.length * 180)),\n      stream: false,\n    };\n    let translations = [];\n    let lastError = '';\n    for (let attempt = 1; attempt <= 2; attempt++) {\n      try {\n        const response = await this.helpers.httpRequest({\n          method: 'POST',\n          url: `http://${config.ollamaBaseUrl}:${config.ollamaPort}/v1/chat/completions`,\n          headers: { 'Content-Type': 'application/json' }, body, timeout: 90000,\n        });\n        const content = response.choices?.[0]?.message?.content || '';\n        const parsed = JSON.parse(content.replace(/^```json\\s*|\\s*```$/g, ''));\n        if (!Array.isArray(parsed.translations) || parsed.translations.length !== batchIndexes.length) throw new Error('翻译结果数量不匹配');\n        translations = parsed.translations;\n        break;\n      } catch (error) { lastError = error.message; }\n    }\n    if (!translations.length) {\n      batchErrors.push(`第${Math.floor(offset / batchSize) + 1}批: ${lastError || '结果为空'}`);\n      continue;\n    }\n    translations.forEach((translation, position) => {\n      if (typeof translation === 'string' && translation.trim()) items[batchIndexes[position].index].descriptionCn = translation.trim();\n    });\n  }\n  const translatedCount = items.filter((item) => item.descriptionCn).length;\n  return [{ json: {\n    ...data,\n    items,\n    translationOk: translatedCount === indexes.length,\n    translationError: translatedCount === indexes.length ? '' : `翻译不完整: ${batchErrors.join('；') || '部分结果为空'}`,\n    translatedCount,\n    totalToTranslate: indexes.length,\n  } }];"
+        },
+        "id": "trending_sync_translate",
+        "name": "同步翻译(新锐)",
+        "position": [
+          368,
+          560
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "parameters": {
+          "jsCode": "const data = $input.first().json;\nconst items = data.items || [];\nif (!data.sourceOk || !data.dedupOk) return [{ json: { ...data, writeOk: false, writeCount: 0, writeError: data.dedupError || '上游数据源失败' } }];\nif (!items.length) return [{ json: { ...data, writeOk: true, writeCount: 0 } }];\ntry {\n  const auth = await this.helpers.httpRequest({\n    method: 'POST', url: 'https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal',\n    headers: { 'Content-Type': 'application/json' },\n    body: { app_id: $env.N8N_01_FEISHU_APP_ID || '', app_secret: $env.N8N_01_FEISHU_APP_SECRET || '' }, timeout: 10000,\n  });\n  if (auth.code !== 0 || !auth.tenant_access_token) throw new Error(auth.msg || `code=${auth.code}`);\n  const records = items.map((item) => {\n    const fields = {\n      项目名: item.name, Stars: item.stars, 描述: item.description,\n      中文描述: item.descriptionCn || '', 链接: { text: item.name, link: item.url },\n      语言: item.language, 拉取日期: new Date(`${data.date}T00:00:00+08:00`).getTime(),\n    };\n    if (data.repoIdFieldAvailable && item.repoId) fields['GitHub Repo ID'] = String(item.repoId);\n    if (data.kind === 'trending' && item.createdAt) fields.创建日期 = new Date(item.createdAt).getTime();\n    return { fields };\n  });\n  const response = await this.helpers.httpRequest({\n    method: 'POST',\n    url: `https://open.feishu.cn/open-apis/bitable/v1/apps/${data.bitableApp}/tables/${data.tableId}/records/batch_create`,\n    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${auth.tenant_access_token}` },\n    body: { records }, timeout: 60000,\n  });\n  if (response.code !== 0) throw new Error(response.msg || `code=${response.code}`);\n  const writeCount = response.data?.records?.length || 0;\n  if (writeCount !== records.length) throw new Error(`仅写入 ${writeCount}/${records.length} 条`);\n  return [{ json: { ...data, writeOk: true, writeCount } }];\n} catch (error) {\n  return [{ json: { ...data, writeOk: false, writeCount: 0, writeError: `写入飞书失败: ${error.message}` } }];\n}"
+        },
+        "id": "write_trending_bitable",
+        "name": "写入新锐表",
+        "position": [
+          480,
+          560
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "parameters": {
+          "jsCode": "const data = $input.first().json;\nconst state = $getWorkflowStaticData('global');\nstate.pendingNotifications = state.pendingNotifications || {};\nconst pendingItems = Array.isArray(state.pendingNotifications[data.kind]) ? state.pendingNotifications[data.kind] : [];\nconst currentItems = data.writeOk ? (data.items || []) : [];\nconst itemMap = new Map();\nfor (const item of [...pendingItems, ...currentItems]) if (item?.name) itemMap.set(item.repoId ? `id:${item.repoId}` : `name:${item.name}`, item);\nconst allNotificationItems = [...itemMap.values()];\nconst items = allNotificationItems.slice(0, 20);\nconst remainingItems = allNotificationItems.slice(20);\nconst classic = data.kind === 'classic';\nconst elapsed = Math.round((Date.now() - data.startTime) / 1000);\nconst elapsedText = elapsed >= 60 ? `${Math.floor(elapsed / 60)}分${elapsed % 60}秒` : `${elapsed}秒`;\nconst escapeMd = (value) => String(value || '').replace(/([\\\\*_[\\]()`>])/g, '\\\\$1').replace(/[\\u0000-\\u001f\\u007f]/g, ' ').replace(/\\s+/g, ' ').trim();\nconst safeUrl = (value) => /^https:\\/\\/[^\\s<>\"]+$/i.test(String(value || '').trim()) ? String(value).trim() : '';\nconst warnings = [\n  ...(data.sourceErrors || []), data.dedupError, data.translationError, data.writeError,\n  ...(data.indexWarnings || []), pendingItems.length ? `正在补发 ${pendingItems.length} 个历史项目` : '', data.shortfallReason,\n].filter(Boolean);\nlet markdown = `📊 **${classic ? '经典项目' : '本周新锐'}概览**\\n`;\nmarkdown += `· 目标: **${data.targetCount || 5}** 个 · 扫描: ${data.scannedCount || 0} · 候选: ${data.candidateCount || 0} · 未入库: ${data.eligibleCount || 0}\\n`;\nmarkdown += `· 待通知: **${items.length}** 个 · 本次写入: ${data.writeOk ? `✅ ${data.writeCount}` : '❌ 失败'}\\n`;\nmarkdown += `· 翻译: ${data.translationOk ? '✅' : '⚠️'} ${data.translatedCount || 0}/${data.totalToTranslate || 0}`;\nmarkdown += ` · 跳过重复: ${data.dedupSkipped || 0} · 本轮限额: ${data.limitedCount || 0}\\n`;\nmarkdown += `· 耗时: ${elapsedText}\\n`;\nif (warnings.length) markdown += `\\n**异常信息**\\n${warnings.map((message) => `- ${escapeMd(String(message).substring(0, 180))}`).join('\\n')}\\n`;\nif (items.length) {\n  markdown += `\\n**${classic ? '⭐ 项目列表' : '🚀 新锐项目'}**\\n`;\n  items.forEach((item, index) => {\n    const description = escapeMd(item.descriptionCn || item.description || '').substring(0, 100);\n    const link = safeUrl(item.url);\n    markdown += `${index + 1}. ${link ? `[${escapeMd(item.name)}](${link})` : escapeMd(item.name)} ⭐${Number(item.stars || 0)}\\n`;\n    if (description) markdown += `   ${description}\\n`;\n  });\n} else markdown += `\\n暂无可写入的新项目：${escapeMd(data.emptyReason || '候选池暂无未入库内容')}\\n`;\nmarkdown += `\\n[📊 查看数据表](https://my.feishu.cn/base/${data.bitableApp}?table=${data.tableId})`;\nconst payload = {\n  msg_type: 'interactive', card: {\n    schema: '2.0', config: { wide_screen_mode: true },\n    header: { title: { tag: 'plain_text', content: `${classic ? '📊 经典 AI 项目' : '🚀 新锐 AI 项目'} ${data.date}` }, template: warnings.length || !data.writeOk ? 'orange' : (classic ? 'blue' : 'green') },\n    body: { elements: [{ tag: 'markdown', content: markdown }] },\n  },\n};\nlet feishuOk = false;\nlet feishuError = '';\nfor (let attempt = 1; attempt <= 2; attempt++) {\n  try {\n    const response = await this.helpers.httpRequest({ method: 'POST', url: data.feishuWebhook, headers: { 'Content-Type': 'application/json' }, body: payload, timeout: 10000 });\n    if (response.code !== 0) throw new Error(response.msg || `code=${response.code}`);\n    feishuOk = true; break;\n  } catch (error) { feishuError = error.message; if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 1000)); }\n}\nlet ntfyOk = false;\nlet ntfySkipped = false;\nlet ntfyError = '';\nconst ntfyBase = ($env.NTFY_URL || '').replace(/\\/$/, '');\nconst ntfyTopic = $env.NTFY_TOPIC || '';\nif (!ntfyBase || !ntfyTopic) ntfySkipped = true;\nelse {\n  const headers = { Title: `${classic ? 'GitHub Trending Classic' : 'GitHub Trending New'} ${data.date}`, Priority: feishuOk ? 'default' : 'high', Tags: classic ? 'github' : 'rocket', Markdown: 'yes' };\n  if ($env.NTFY_USER && $env.NTFY_PASS) headers.Authorization = `Basic ${Buffer.from(`${$env.NTFY_USER}:${$env.NTFY_PASS}`).toString('base64')}`;\n  for (let attempt = 1; attempt <= 2; attempt++) {\n    try { await this.helpers.httpRequest({ method: 'POST', url: `${ntfyBase}/${ntfyTopic}`, headers, body: markdown, timeout: 10000 }); ntfyOk = true; break; }\n    catch (error) { ntfyError = error.message; if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 1000)); }\n  }\n}\nif (feishuOk) state.pendingNotifications[data.kind] = remainingItems;\nelse if (allNotificationItems.length) state.pendingNotifications[data.kind] = allNotificationItems.slice(0, 500);\nconst outboxPendingCount = state.pendingNotifications[data.kind]?.length || 0;\nconst branchOk = Boolean(data.sourceOk && data.dedupOk && data.writeOk && feishuOk);\nconst classicBranchOk = classic ? branchOk : Boolean(data.classicResult?.branchOk);\nconst overallOk = classic ? branchOk : classicBranchOk && branchOk;\nif (!classic && state.runLock?.executionId === data.executionId) delete state.runLock;\nconst result = { ...data, items, writtenItems: currentItems, markdown, feishuOk, feishuError, ntfyOk, ntfySkipped, ntfyError, notificationOk: feishuOk, branchOk, outboxPendingCount, overallOk, elapsed: elapsedText };\nif (!classic && !overallOk) {\n  const pendingMustPersist = outboxPendingCount > 0 || Number(data.classicResult?.outboxPendingCount || 0) > 0;\n  if (!pendingMustPersist) throw new Error(`GitHub Trending 业务失败: 经典=${classicBranchOk}; 新锐=${branchOk}`);\n  result.degradedPersisted = true;\n}\nreturn [{ json: result }];"
+        },
+        "id": "send_trending_feishu",
+        "name": "发送飞书通知(新锐)",
+        "position": [
+          720,
+          560
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "id": "classic_dedup",
+        "name": "经典去重",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          304,
+          304
+        ],
+        "parameters": {
+          "jsCode": "const input = $input.first().json;\nconst index = $('加载项目索引').first().json;\nconst sourceItems = input.kind === 'classic'\n  ? (input.data?.items || []).map((repo) => ({\n      repoId: String(repo.id || ''), name: repo.full_name, stars: repo.stargazers_count,\n      description: (repo.description || '').substring(0, 300), url: repo.html_url,\n      createdAt: repo.created_at, language: repo.language || 'N/A', topics: (repo.topics || []).join(', '),\n    }))\n  : (input.items || []);\nconst uniqueMap = new Map();\nfor (const item of sourceItems) {\n  const key = item.repoId ? `id:${item.repoId}` : `name:${String(item.name || '').toLowerCase()}`;\n  if (item.name && !uniqueMap.has(key)) uniqueMap.set(key, item);\n}\nconst uniqueItems = [...uniqueMap.values()];\nconst targetCount = input.limit || 5;\nif (!input.sourceOk || !index.indexOk) return [{ json: {\n  ...input, items: [], dedupOk: false, dedupError: input.sourceErrors?.join('；') || index.indexError || '上游数据源失败',\n  dedupSkipped: input.preDedupSkipped || 0, limitedCount: 0, candidateCount: uniqueItems.length,\n  eligibleCount: 0, targetCount, shortfallCount: targetCount, emptyReason: '数据源或项目索引不可用，已失败关闭',\n} }];\nconst existingIds = new Set((index.existingRepoIds || []).map(String));\nconst existingNames = new Set((index.existingNames || []).map((name) => String(name).toLowerCase()));\nif (input.kind === 'trending') {\n  for (const item of input.classicResult?.writtenItems || []) {\n    if (item.repoId) existingIds.add(String(item.repoId));\n    if (item.name) existingNames.add(String(item.name).toLowerCase());\n  }\n}\nconst eligible = uniqueItems.filter((item) => !existingIds.has(String(item.repoId || '')) && !existingNames.has(String(item.name || '').toLowerCase()));\nconst items = eligible.slice(0, targetCount);\nreturn [{ json: {\n  ...input, items, dedupOk: true,\n  dedupSkipped: (input.preDedupSkipped || 0) + uniqueItems.length - eligible.length,\n  limitedCount: Math.max(0, eligible.length - items.length), candidateCount: uniqueItems.length,\n  eligibleCount: eligible.length, targetCount, shortfallCount: Math.max(0, targetCount - items.length),\n  emptyReason: items.length ? '' : `动态候选池本轮未找到未入库项目（扫描 ${input.scannedCount || uniqueItems.length} 条）`,\n  shortfallReason: items.length < targetCount ? `目标 ${targetCount} 条，本轮仅找到 ${items.length} 条未入库项目` : '',\n  repoIdFieldAvailable: Boolean(index.repoIdFieldAvailable?.[input.tableId]),\n  indexWarnings: index.indexWarnings || [],\n} }];"
+        }
+      },
+      {
+        "id": "trending_dedup",
+        "name": "新锐去重",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          304,
+          560
+        ],
+        "parameters": {
+          "jsCode": "const input = $input.first().json;\nconst index = $('加载项目索引').first().json;\nconst sourceItems = input.kind === 'classic'\n  ? (input.data?.items || []).map((repo) => ({\n      repoId: String(repo.id || ''), name: repo.full_name, stars: repo.stargazers_count,\n      description: (repo.description || '').substring(0, 300), url: repo.html_url,\n      createdAt: repo.created_at, language: repo.language || 'N/A', topics: (repo.topics || []).join(', '),\n    }))\n  : (input.items || []);\nconst uniqueMap = new Map();\nfor (const item of sourceItems) {\n  const key = item.repoId ? `id:${item.repoId}` : `name:${String(item.name || '').toLowerCase()}`;\n  if (item.name && !uniqueMap.has(key)) uniqueMap.set(key, item);\n}\nconst uniqueItems = [...uniqueMap.values()];\nconst targetCount = input.limit || 5;\nif (!input.sourceOk || !index.indexOk) return [{ json: {\n  ...input, items: [], dedupOk: false, dedupError: input.sourceErrors?.join('；') || index.indexError || '上游数据源失败',\n  dedupSkipped: input.preDedupSkipped || 0, limitedCount: 0, candidateCount: uniqueItems.length,\n  eligibleCount: 0, targetCount, shortfallCount: targetCount, emptyReason: '数据源或项目索引不可用，已失败关闭',\n} }];\nconst existingIds = new Set((index.existingRepoIds || []).map(String));\nconst existingNames = new Set((index.existingNames || []).map((name) => String(name).toLowerCase()));\nif (input.kind === 'trending') {\n  for (const item of input.classicResult?.writtenItems || []) {\n    if (item.repoId) existingIds.add(String(item.repoId));\n    if (item.name) existingNames.add(String(item.name).toLowerCase());\n  }\n}\nconst eligible = uniqueItems.filter((item) => !existingIds.has(String(item.repoId || '')) && !existingNames.has(String(item.name || '').toLowerCase()));\nconst items = eligible.slice(0, targetCount);\nreturn [{ json: {\n  ...input, items, dedupOk: true,\n  dedupSkipped: (input.preDedupSkipped || 0) + uniqueItems.length - eligible.length,\n  limitedCount: Math.max(0, eligible.length - items.length), candidateCount: uniqueItems.length,\n  eligibleCount: eligible.length, targetCount, shortfallCount: Math.max(0, targetCount - items.length),\n  emptyReason: items.length ? '' : `动态候选池本轮未找到未入库项目（扫描 ${input.scannedCount || uniqueItems.length} 条）`,\n  shortfallReason: items.length < targetCount ? `目标 ${targetCount} 条，本轮仅找到 ${items.length} 条未入库项目` : '',\n  repoIdFieldAvailable: Boolean(index.repoIdFieldAvailable?.[input.tableId]),\n  indexWarnings: index.indexWarnings || [],\n} }];"
+        }
+      },
+      {
+        "id": "github_trending_api",
+        "name": "GitHub Trending搜索",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          0,
+          560
+        ],
+        "parameters": {
+          "jsCode": "const config = $('初始化配置').first().json;\nconst index = $('加载项目索引').first().json;\nconst classicResult = $input.first().json;\nif (!index.indexOk) return [{ json: { data: { items: [], total_count: 0 }, sourceOk: false, sourcePartial: false, sourceErrors: [index.indexError || '项目索引不可用'], searchStats: [], scannedCount: 0, preDedupSkipped: 0, classicResult } }];\nfunction businessDate(daysAgo) {\n  const date = new Date(`${config.date}T00:00:00+08:00`);\n  date.setDate(date.getDate() - daysAgo);\n  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(date);\n}\nconst searches = [\n  { label: '近7天主池', since: businessDate(7), stars: '101..9999', maxPages: 10, budget: 1 },\n  { label: '近30天补位池', since: businessDate(30), stars: '30..9999', maxPages: 10, budget: 3 },\n];\nconst headers = { Accept: 'application/vnd.github+json', 'User-Agent': 'n8n-github-trending', Authorization: `Bearer ${config.githubToken}` };\nconst existingIds = new Set((index.existingRepoIds || []).map(String));\nconst existingNames = new Set((index.existingNames || []).map((name) => String(name).toLowerCase()));\nfor (const item of classicResult.writtenItems || []) {\n  if (item.repoId) existingIds.add(String(item.repoId));\n  if (item.name) existingNames.add(String(item.name).toLowerCase());\n}\nconst relevant = (repo) => /\\b(ai|llm|mcp|agent|agentic|gpt|ollama|rag|claude|artificial intelligence|machine learning|deep learning)\\b/i.test(\n  [repo.name, repo.full_name, repo.description, ...(repo.topics || [])].filter(Boolean).join(' '),\n);\nconst sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));\nconst retryDelay = (error, attempt) => {\n  const responseHeaders = error.response?.headers || error.headers || {};\n  const header = (name) => responseHeaders[name] ?? responseHeaders[name.toLowerCase()] ?? responseHeaders[name.toUpperCase()];\n  const retryAfter = Number(header('retry-after') || 0);\n  if (retryAfter > 0) return Math.min(15000, retryAfter * 1000);\n  const remaining = Number(header('x-ratelimit-remaining'));\n  const resetAt = Number(header('x-ratelimit-reset'));\n  if (remaining === 0 && resetAt > 0) return Math.min(15000, Math.max(1000, resetAt * 1000 - Date.now() + 1000));\n  return Math.min(15000, 3000 * attempt);\n};\nconst errors = [];\nconst selected = new Map();\nconst searchStats = [];\nconst state = $getWorkflowStaticData('global');\nstate.searchCursor01Trending = state.searchCursor01Trending || {};\nlet scannedCount = 0;\nlet preDedupSkipped = 0;\nouter: for (const search of searches) {\n  const startPage = Math.min(search.maxPages, Math.max(1, Number(state.searchCursor01Trending[search.label] || 1)));\n  let fetchedPages = 0;\n  let lastPage = startPage;\n  for (let offset = 0; offset < search.budget; offset++) {\n    const page = ((startPage - 1 + offset) % search.maxPages) + 1;\n    lastPage = page;\n    const query = `llm OR agent OR mcp OR gpt OR ollama OR rag created:>${search.since} stars:${search.stars} fork:false archived:false`;\n    const url = `https://api.github.com/search/repositories?q=${encodeURIComponent(query)}&sort=stars&order=desc&per_page=100&page=${page}`;\n    let response = null;\n    for (let attempt = 1; attempt <= 2; attempt++) {\n      try { response = await this.helpers.httpRequest({ method: 'GET', url, headers, timeout: 15000 }); break; }\n      catch (error) {\n        const status = Number(error.statusCode || error.response?.status || 0);\n        if (attempt === 2 || !(status === 0 || status === 403 || status === 429 || status >= 500)) { errors.push(`${search.label}第${page}页: HTTP ${status || '?'} ${error.message}`); break; }\n        await sleep(retryDelay(error, attempt));\n      }\n    }\n    if (!response) break;\n    fetchedPages++;\n    const items = Array.isArray(response.items) ? response.items : [];\n    scannedCount += items.length;\n    if (response.incomplete_results) errors.push(`${search.label}第${page}页: GitHub 返回不完整结果`);\n    for (const repo of items) {\n      if (!repo?.id || !repo.full_name || !relevant(repo)) continue;\n      const id = String(repo.id);\n      const name = repo.full_name.toLowerCase();\n      if (existingIds.has(id) || existingNames.has(name) || selected.has(id)) { preDedupSkipped++; continue; }\n      selected.set(id, repo);\n      if (selected.size >= 5) break;\n    }\n    if (selected.size >= 5) { state.searchCursor01Trending[search.label] = page % search.maxPages + 1; break outer; }\n    if (items.length < 100) { lastPage = 0; break; }\n    await sleep(350);\n  }\n  state.searchCursor01Trending[search.label] = lastPage ? lastPage % search.maxPages + 1 : 1;\n  searchStats.push({ label: search.label, startPage, fetchedPages, selected: selected.size });\n}\nconst items = [...selected.values()];\nreturn [{ json: {\n  data: { items, total_count: items.length }, sourceOk: errors.length === 0 || items.length > 0,\n  sourcePartial: errors.length > 0 && items.length > 0, sourceErrors: errors,\n  searchStats, scannedCount, preDedupSkipped, classicResult,\n} }];"
+        }
+      },
+      {
+        "id": "trending_data_clean",
+        "name": "新锐数据清洗",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          240,
+          560
+        ],
+        "parameters": {
+          "jsCode": "const response = $input.first().json;\nconst config = $('初始化配置').first().json;\nconst raw = Array.isArray(response.data?.items) ? response.data.items : [];\nconst items = raw.map((repo) => ({\n  repoId: String(repo.id || ''), name: repo.full_name, stars: repo.stargazers_count,\n  description: (repo.description || '').substring(0, 300), url: repo.html_url,\n  createdAt: repo.created_at, language: repo.language || 'N/A', topics: (repo.topics || []).join(', '),\n}));\nreturn [{ json: {\n  ...response, items, totalFound: response.data?.total_count || 0, relevanceFiltered: 0,\n  date: config.date, feishuWebhook: config.feishuWebhook, bitableApp: config.bitableApp,\n  tableId: config.trendingTable, kind: 'trending', limit: 5, startTime: config.startTime, executionId: config.executionId,\n} }];"
+        }
+      },
+      {
+        "parameters": {
+          "jsCode": "const config = $input.first().json;\nconst existingRepoIds = new Set();\nconst existingNames = new Set();\nconst repoIdFieldAvailable = {};\nconst warnings = [];\ntry {\n  const auth = await this.helpers.httpRequest({\n    method: 'POST', url: 'https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal',\n    headers: { 'Content-Type': 'application/json' },\n    body: { app_id: $env.N8N_01_FEISHU_APP_ID || '', app_secret: $env.N8N_01_FEISHU_APP_SECRET || '' }, timeout: 10000,\n  });\n  if (auth.code !== 0 || !auth.tenant_access_token) throw new Error(auth.msg || `code=${auth.code}`);\n  const headers = { Authorization: `Bearer ${auth.tenant_access_token}` };\n  for (const tableId of [...new Set([config.classicTable, config.trendingTable])]) {\n    const fields = await this.helpers.httpRequest({\n      method: 'GET',\n      url: `https://open.feishu.cn/open-apis/bitable/v1/apps/${config.bitableApp}/tables/${tableId}/fields?page_size=100`,\n      headers, timeout: 30000,\n    });\n    if (fields.code !== 0 || !fields.data) throw new Error(`读取字段失败 ${tableId}: ${fields.msg || fields.code}`);\n    repoIdFieldAvailable[tableId] = (fields.data.items || []).some((field) => field.field_name === 'GitHub Repo ID');\n    if (!repoIdFieldAvailable[tableId]) warnings.push(`${tableId} 缺少 GitHub Repo ID 字段，暂时回退项目名去重`);\n    let pageToken = '';\n    const seenTokens = new Set();\n    for (let page = 1; page <= 100; page++) {\n      if (pageToken && seenTokens.has(pageToken)) throw new Error(`分页令牌重复: ${tableId}`);\n      if (pageToken) seenTokens.add(pageToken);\n      let url = `https://open.feishu.cn/open-apis/bitable/v1/apps/${config.bitableApp}/tables/${tableId}/records?page_size=500`;\n      if (pageToken) url += `&page_token=${encodeURIComponent(pageToken)}`;\n      const response = await this.helpers.httpRequest({ method: 'GET', url, headers, timeout: 30000 });\n      if (response.code !== 0 || !response.data) throw new Error(response.msg || `code=${response.code}`);\n      for (const record of response.data.items || []) {\n        const repoId = record.fields?.['GitHub Repo ID'];\n        const projectName = record.fields?.['项目名'];\n        if (repoId !== undefined && repoId !== null && String(repoId).trim()) existingRepoIds.add(String(repoId).trim());\n        if (typeof projectName === 'string' && projectName.trim()) existingNames.add(projectName.trim().toLowerCase());\n      }\n      pageToken = response.data.has_more ? response.data.page_token : '';\n      if (!pageToken) break;\n      if (page === 100) throw new Error(`分页超过上限: ${tableId}`);\n    }\n  }\n  return [{ json: { ...config, indexOk: true, existingRepoIds: [...existingRepoIds], existingNames: [...existingNames], repoIdFieldAvailable, indexWarnings: warnings } }];\n} catch (error) {\n  return [{ json: { ...config, indexOk: false, indexError: `加载项目索引失败: ${error.message}`, existingRepoIds: [], existingNames: [], repoIdFieldAvailable, indexWarnings: warnings } }];\n}"
+        },
+        "id": "load_project_index",
+        "name": "加载项目索引",
+        "position": [
+          -80,
+          304
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      }
+    ],
+    "connections": {
+      "GitHub Trending Webhook": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "初始化配置",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "每日9点触发": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "初始化配置",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "手动触发": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "初始化配置",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "初始化配置": {
+        "main": [
+          [
+            {
+              "node": "加载项目索引",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "GitHub Search API": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "数据清洗与分类",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "数据清洗与分类": {
+        "main": [
+          [
+            {
+              "node": "经典去重",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "同步翻译(通知用)": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "写入飞书多维表格",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "写入飞书多维表格": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "发送飞书通知(经典)",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "发送飞书通知(经典)": {
+        "main": [
+          [
+            {
+              "node": "GitHub Trending搜索",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "同步翻译(新锐)": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "写入新锐表",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "写入新锐表": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "发送飞书通知(新锐)",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "经典去重": {
+        "main": [
+          [
+            {
+              "node": "同步翻译(通知用)",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "新锐去重": {
+        "main": [
+          [
+            {
+              "node": "同步翻译(新锐)",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "GitHub Trending搜索": {
+        "main": [
+          [
+            {
+              "node": "新锐数据清洗",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "新锐数据清洗": {
+        "main": [
+          [
+            {
+              "node": "新锐去重",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "发送飞书通知(新锐)": {
+        "main": [
+          []
+        ]
+      },
+      "加载项目索引": {
+        "main": [
+          [
+            {
+              "node": "GitHub Search API",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      }
+    },
+    "settings": {
+      "executionOrder": "v1",
+      "callerPolicy": "workflowsFromSameOwner",
+      "availableInMCP": false,
+      "timezone": "Asia/Shanghai",
+      "executionTimeout": 600
+    },
+    "staticData": {
+      "node:每日9点触发": {
+        "recurrenceRules": []
+      }
+    },
+    "pinData": {},
+    "versionId": "e035dcd0-7adb-49a7-bdc1-9a44e3513b79",
+    "activeVersionId": "e035dcd0-7adb-49a7-bdc1-9a44e3513b79",
+    "versionCounter": 193,
+    "triggerCount": 2,
+    "tags": []
+  }
+]
